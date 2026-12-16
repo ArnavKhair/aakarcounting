@@ -10,6 +10,23 @@ Until now a finished run left a handful of loose CSV files in a folder named wit
 
 ---
 
+## Unreleased
+
+### What's added
+
+- Download results (ZIP). One button on the results page downloads a ZIP file with the Excel report and the per-frame detections, named after the video and the time it finished. It works from any computer that has the page open.
+
+### Fixed
+
+- If the Excel report cannot be written, the run's CSV files are kept in its `outputs` folder, and no incomplete results folder is left behind.
+
+### What's removed
+
+- The "Open folder" button, which opened a folder only on the computer running the software.
+- The `raw data` folder and the separate Excel report, Crossings CSV and Summary JSON buttons. The counted vehicles are in the report's Crossings sheet, and the per-frame detections are in the ZIP.
+
+---
+
 ## v1.3.0
 
 ### What's added

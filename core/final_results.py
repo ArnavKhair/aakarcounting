@@ -6,12 +6,11 @@ stable address. When it completes, publish() turns that working folder into
     Final Results/
       <video name> - <date time>/
         Traffic Count Report.xlsx
-        raw data/
-          crossings.csv
-          detections.csv
-          summary.json
+        detections.csv
 
-and build_share_text() writes the overview that the results page copies to
+which write_zip() packs for download. The run summary stays behind in
+outputs/<video_id>/summary.json, where the results page reads it.
+build_share_text() writes the overview that the results page copies to
 the clipboard for WhatsApp.
 
 Everything here works from the run summary (the dict the server sends to the
@@ -23,13 +22,13 @@ import json
 import os
 import re
 import shutil
+import zipfile
 from pathlib import Path
 
 from core import aakar_categories
 
 REPORT_NAME = "Traffic Count Report.xlsx"
-RAW_DIR = "raw data"
-CROSSINGS_NAME = "crossings.csv"
+RAW_DIR = "raw data"  # only in folders written by v1.3.0
 DETECTIONS_NAME = "detections.csv"
 SUMMARY_NAME = "summary.json"
 
@@ -310,54 +309,62 @@ def _read_csv(path) -> list:
 
 
 def publish(work_dir, summary: dict, road_labels: list, final_root,
-            finished_at: datetime.datetime = None) -> Path:
+            finished_at: datetime.datetime = None):
     """Turn a finished run's working folder into its Final Results folder.
 
-    The raw files are moved first and the summary is written last, so a
-    report that cannot be written (it is the only step that needs openpyxl)
-    costs the report and nothing else. The reason is left in
-    summary["report_error"].
+    Returns the folder, or None if the report could not be written. In that
+    case the reason is left in summary["report_error"] and the run's CSV files
+    stay in the working folder, so nothing that was counted is lost.
+
+    The summary is written to the working folder either way.
     """
     work_dir = Path(work_dir)
     finished_at = finished_at or datetime.datetime.now()
     folder = unique_dir(final_root, safe_folder_name(summary.get("video_name"), finished_at))
-    raw = folder / RAW_DIR
-    os.makedirs(raw)
+    crossings = _first(work_dir, "crossings_*.csv")
+    detections = _first(work_dir, "vehicle_counts_*.csv")
 
-    moved = {}
-    for pattern, name in (("crossings_*.csv", CROSSINGS_NAME),
-                          ("vehicle_counts_*.csv", DETECTIONS_NAME)):
-        source = _first(work_dir, pattern)
-        if source is not None:
-            shutil.move(str(source), str(raw / name))
-            moved[name] = str(raw / name)
-
-    summary["results_folder"] = folder.name
+    # These point at files that are about to be moved or deleted.
     for data in (summary.get("models") or {}).values():
-        if CROSSINGS_NAME in moved:
-            data["crossings_csv_path"] = moved[CROSSINGS_NAME]
-        if DETECTIONS_NAME in moved:
-            data["csv_path"] = moved[DETECTIONS_NAME]
+        data.pop("csv_path", None)
+        data.pop("crossings_csv_path", None)
 
+    os.makedirs(folder)
     try:
-        write_report(folder / REPORT_NAME, summary,
-                     _read_csv(moved.get(CROSSINGS_NAME)), road_labels)
+        write_report(folder / REPORT_NAME, summary, _read_csv(crossings), road_labels)
     except Exception as exc:  # the run's numbers matter more than the workbook
         summary["report_error"] = f"{type(exc).__name__}: {exc}"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder = None
+    else:
+        summary["results_folder"] = folder.name
+        if detections is not None:
+            shutil.move(str(detections), str(folder / DETECTIONS_NAME))
 
-    with open(raw / SUMMARY_NAME, "w", encoding="utf-8") as f:
+    with open(work_dir / SUMMARY_NAME, "w", encoding="utf-8") as f:
         json.dump({k: v for k, v in summary.items() if not k.startswith("_")}, f, indent=2)
 
-    try:
-        os.rmdir(work_dir)  # only if nothing else is left in it
-    except OSError:
-        pass
+    # The report's Crossings sheet now lists the same vehicles.
+    if folder is not None and crossings is not None:
+        crossings.unlink()
     return folder
 
 
+def write_zip(folder, target):
+    """Pack a run's report and per-frame detections into one ZIP file."""
+    folder = Path(folder)
+    detections = folder / DETECTIONS_NAME
+    if not detections.is_file():
+        detections = folder / RAW_DIR / DETECTIONS_NAME
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(folder / REPORT_NAME, REPORT_NAME)
+        if detections.is_file():
+            archive.write(detections, DETECTIONS_NAME)
+
+
 def find_folder(final_root, video_id: str):
-    """The Final Results folder of a run, found by the id in its summary.
-    Used after a server restart, when the folder is no longer remembered."""
+    """The folder of a run finished by v1.3.0, which kept the summary inside
+    the Final Results folder. Found by the id in that summary."""
     final_root = Path(final_root)
     if not final_root.is_dir():
         return None

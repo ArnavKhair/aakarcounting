@@ -111,20 +111,17 @@ Each finished run gets one folder, named after the video and the time the run fi
 Final Results/
   MG Road cam2 - 2026-11-11 14.30/
     Traffic Count Report.xlsx
-    raw data/
-      crossings.csv
-      detections.csv
-      summary.json
+    detections.csv
 ```
 
 | File | Contents |
 |------|----------|
 | `Traffic Count Report.xlsx` | **Overview** (video, date, totals per road), **By Road** (every vehicle category against every road), **Crossings** (one row per counted vehicle) |
-| `raw data/crossings.csv` | One row per counted vehicle with road zone, class, confidence |
-| `raw data/detections.csv` | Every per-frame detection with tracker_id |
-| `raw data/summary.json` | Full run metadata and per-road results |
+| `detections.csv` | Every per-frame detection with tracker_id |
 
-While a run is in progress its files and checkpoint live in `outputs/<video id>/`; they move to `Final Results/` when the run completes.
+**Download results (ZIP)** on the results page gives both files in one ZIP.
+
+While a run is in progress its files and checkpoint live in `outputs/<video id>/`; the results move to `Final Results/` when the run completes. `outputs/<video id>/summary.json` stays behind, because the results page reads it.
 
 ### Vehicle categories
 

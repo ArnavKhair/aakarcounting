@@ -10,7 +10,6 @@ const infoGrid = document.getElementById('info-grid');
 const errorBanner = document.getElementById('error-banner');
 const subtitle = document.getElementById('results-subtitle');
 const categoryLegend = document.getElementById('category-legend');
-const folderName = document.getElementById('folder-name');
 const toast = document.getElementById('toast');
 
 const DASH = '-';
@@ -127,8 +126,6 @@ if (!videoId) {
       });
   }
 
-  const download = kind => { window.location.href = `/api/download/${videoId}/${kind}`; };
-
   document.getElementById('btn-copy-whatsapp').addEventListener('click', async () => {
     if (!results || !results.share_text) {
       showError('The results are not loaded yet.');
@@ -141,25 +138,13 @@ if (!videoId) {
     }
   });
 
-  document.getElementById('btn-download-report').addEventListener('click', () => {
+  document.getElementById('btn-download').addEventListener('click', () => {
     if (results && results.report_error) {
       showError('The Excel report could not be written for this run: ' + results.report_error);
       return;
     }
-    download('report');
+    window.location.href = `/api/download/${videoId}`;
   });
-
-  document.getElementById('btn-open-folder').addEventListener('click', () => {
-    fetch(`/api/open-folder/${videoId}`, { method: 'POST' })
-      .then(res => {
-        if (!res.ok) throw new Error('Folder not found');
-        showToast('Opened the results folder on the computer running the software.');
-      })
-      .catch(err => showError('Could not open the folder: ' + err.message));
-  });
-
-  document.getElementById('btn-download-crossings').addEventListener('click', () => download('crossings'));
-  document.getElementById('btn-download-json').addEventListener('click', () => download('summary'));
 
   document.getElementById('btn-new-video').addEventListener('click', () => {
     sessionStorage.clear();
@@ -182,9 +167,6 @@ function renderResults(results) {
   // Which video, and when
   subtitle.textContent = [results.video_name, formatProcessedAt(results.processed_at)]
     .filter(Boolean).join(' · ');
-  folderName.textContent = results.results_folder
-    ? `Saved in Final Results / ${results.results_folder}`
-    : '';
 
   // Key metrics
   metricCrossings.textContent = data.total_crossings || 0;

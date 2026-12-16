@@ -28,6 +28,7 @@ from fastapi import Body, FastAPI, File, HTTPException, UploadFile, WebSocket, W
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from core import final_results
 from core.media import create_preview, is_browser_playable, probe_video
@@ -109,35 +110,39 @@ class Session:
 # Active processing sessions: video_id -> Session
 active_sessions: dict[str, Session] = {}
 
-# Finished runs: video_id -> its folder under Final Results
-final_dirs: dict[str, Path] = {}
-
 COUNTING_METHOD = "Line crossing (ByteTrack + LineZone)"
 
 
-def _final_dir(video_id: str) -> Optional[Path]:
-    """The Final Results folder of a finished run, or None.
+_VIDEO_ID = re.compile(r"[0-9a-f]{12}")
 
-    Remembered while the server is up; after a restart it is found again by
-    the id saved in the folder's summary, so it survives being renamed.
+
+def _load_summary(video_id: str) -> Optional[dict]:
+    """The saved summary of a finished run, or None.
+
+    The id comes from the request, so anything that is not an id this server
+    hands out is refused before it is used in a path.
     """
-    folder = final_dirs.get(video_id)
-    if folder is not None and folder.is_dir():
-        return folder
-    folder = final_results.find_folder(FINAL_RESULTS_DIR, video_id)
-    if folder is not None:
-        final_dirs[video_id] = folder
-    return folder
+    if not _VIDEO_ID.fullmatch(video_id):
+        return None
+    path = OUTPUT_DIR / video_id / final_results.SUMMARY_NAME
+    if not path.is_file():
+        folder = final_results.find_folder(FINAL_RESULTS_DIR, video_id)
+        if folder is None:
+            return None
+        path = folder / final_results.RAW_DIR / final_results.SUMMARY_NAME
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 
-# What can be downloaded from a finished run. The client names a kind, never
-# a file, so a request cannot reach outside the run's folder.
-DOWNLOADS = {
-    "report": (final_results.REPORT_NAME,),
-    "crossings": (final_results.RAW_DIR, final_results.CROSSINGS_NAME),
-    "detections": (final_results.RAW_DIR, final_results.DETECTIONS_NAME),
-    "summary": (final_results.RAW_DIR, final_results.SUMMARY_NAME),
-}
+def _final_dir(video_id: str) -> Optional[Path]:
+    """The Final Results folder of a finished run, or None."""
+    if not _VIDEO_ID.fullmatch(video_id):
+        return None
+    summary = _load_summary(video_id)
+    name = summary.get("results_folder") if summary else None
+    if name and (FINAL_RESULTS_DIR / name).is_dir():
+        return FINAL_RESULTS_DIR / name
+    return final_results.find_folder(FINAL_RESULTS_DIR, video_id)
 
 
 # ── REST endpoints ─────────────────────────────────────────────────────────
@@ -391,12 +396,10 @@ def line_preview(video_id: str, payload: dict = Body(...)):
 @app.get("/api/results/{video_id}")
 async def get_results(video_id: str):
     """Return the saved summary of a completed run."""
-    folder = _final_dir(video_id)
-    summary_path = folder / final_results.RAW_DIR / final_results.SUMMARY_NAME if folder else None
-    if summary_path is None or not summary_path.exists():
+    summary = _load_summary(video_id)
+    if summary is None:
         raise HTTPException(404, "Results not found")
-    with open(summary_path, encoding="utf-8") as f:
-        return JSONResponse(json.load(f))
+    return JSONResponse(summary)
 
 
 @app.get("/api/checkpoint/{video_id}")
@@ -437,40 +440,25 @@ async def clear_checkpoint(video_id: str):
     return {"cleared": True}
 
 
-@app.get("/api/download/{video_id}/{kind}")
-async def download_file(video_id: str, kind: str):
-    """Download one of a finished run's files: report, crossings, detections
-    or summary."""
-    parts = DOWNLOADS.get(kind)
-    if parts is None:
-        raise HTTPException(400, "Unknown download")
+@app.get("/api/download/{video_id}")
+def download_results(video_id: str):
+    """Download a finished run as one ZIP: the Excel report and the per-frame
+    detections. Built in a temporary file, because the detections of a long
+    video are too large to hold in memory."""
     folder = _final_dir(video_id)
-    if folder is None:
-        raise HTTPException(404, "Results not found")
-    file_path = folder.joinpath(*parts)
-    if not file_path.is_file():
-        raise HTTPException(404, "File not found")
-    # The report is named after the run so two downloads can be told apart.
-    name = f"{folder.name}.xlsx" if kind == "report" else parts[-1]
-    return FileResponse(file_path, filename=name)
-
-
-@app.post("/api/open-folder/{video_id}")
-def open_folder(video_id: str):
-    """Show a finished run's folder in the file manager of the machine the
-    server runs on. Only ever opens that run's own Final Results folder."""
-    folder = _final_dir(video_id)
-    if folder is None:
-        raise HTTPException(404, "Results not found")
+    if folder is None or not (folder / final_results.REPORT_NAME).is_file():
+        raise HTTPException(404, "There is no Excel report for this run. "
+                                 "Its folder may have been moved or renamed.")
+    handle, zip_path = tempfile.mkstemp(prefix="vcai_results_", suffix=".zip")
+    os.close(handle)
     try:
-        if sys.platform.startswith("win"):
-            os.startfile(str(folder))
-        else:
-            import subprocess
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
+        final_results.write_zip(folder, zip_path)
     except Exception as exc:
-        raise HTTPException(500, f"Could not open the folder: {exc}")
-    return {"opened": str(folder)}
+        os.unlink(zip_path)
+        raise HTTPException(500, f"Could not create the ZIP file: {exc}")
+    return FileResponse(zip_path, media_type="application/zip",
+                        filename=f"{folder.name}.zip",
+                        background=BackgroundTask(os.unlink, zip_path))
 
 
 # ── Static file serving ────────────────────────────────────────────────────
@@ -842,10 +830,11 @@ def _run_processing(
         folder = final_results.publish(
             output_dir, result, road_labels, FINAL_RESULTS_DIR, finished_at
         )
-        final_dirs[video_id] = folder
-        print(f"[Processing] Final results saved to {folder}")
-        if result.get("report_error"):
-            print(f"[Processing] The Excel report could not be written: {result['report_error']}")
+        if folder is not None:
+            print(f"[Processing] Final results saved to {folder}")
+        else:
+            print(f"[Processing] The Excel report could not be written: {result['report_error']}. "
+                  f"The CSV files are in {output_dir}")
 
         print(f"[Processing] Complete. Crossings: {single_result.get('total_crossings', 0)}")
         # Send result summary

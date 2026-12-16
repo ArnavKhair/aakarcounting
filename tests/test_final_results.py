@@ -1,9 +1,9 @@
 import csv
 import datetime
 import json
-import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 import openpyxl
@@ -250,7 +250,7 @@ class PublishTest(unittest.TestCase):
         self.make_work()
 
     def make_work(self):
-        self.work.mkdir(parents=True)
+        self.work.mkdir(parents=True, exist_ok=True)
         with open(self.work / "crossings_YOLOv11-S__UVH-26.csv", "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(CROSSINGS[0]))
             writer.writeheader()
@@ -267,30 +267,48 @@ class PublishTest(unittest.TestCase):
     def test_folder_layout(self):
         folder, summary = self.publish()
         self.assertEqual(folder, self.final_root / "MG_Road_cam2 - 2026-11-11 14.30")
-        files = sorted(str(p.relative_to(folder)).replace(os.sep, "/")
-                       for p in folder.rglob("*") if p.is_file())
-        self.assertEqual(files, [
-            "Traffic Count Report.xlsx",
-            "raw data/crossings.csv",
-            "raw data/detections.csv",
-            "raw data/summary.json",
-        ])
+        files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+        self.assertEqual(files, ["Traffic Count Report.xlsx", "detections.csv"])
         self.assertEqual(summary["results_folder"], folder.name)
         self.assertNotIn("report_error", summary)
 
-    def test_working_folder_is_removed(self):
-        self.publish()
-        self.assertFalse(self.work.exists())
-
-    def test_saved_summary_can_be_found_again_and_has_no_internal_keys(self):
+    def test_report_lists_the_crossings(self):
         folder, _ = self.publish()
-        with open(folder / "raw data" / "summary.json", encoding="utf-8") as f:
-            saved = json.load(f)
+        book = openpyxl.load_workbook(folder / "Traffic Count Report.xlsx")
+        self.assertEqual(book["Crossings"].max_row, 1 + len(CROSSINGS))
+
+    def test_only_the_summary_stays_in_the_working_folder(self):
+        self.publish()
+        self.assertEqual([p.name for p in self.work.iterdir()], ["summary.json"])
+        saved = json.loads((self.work / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["video_id"], "62f33e0ec8c4")
         self.assertEqual(saved["share_text"], EXPECTED_MESSAGE)
+        self.assertEqual(saved["results_folder"], "MG_Road_cam2 - 2026-11-11 14.30")
         self.assertNotIn("_internal", saved)
-        self.assertEqual(fr.find_folder(self.final_root, "62f33e0ec8c4"), folder)
+
+    def test_zip_holds_the_report_and_the_detections(self):
+        folder, _ = self.publish()
+        target = Path(self._tmp.name) / "run.zip"
+        fr.write_zip(folder, target)
+        with zipfile.ZipFile(target) as archive:
+            self.assertEqual(sorted(archive.namelist()),
+                             ["Traffic Count Report.xlsx", "detections.csv"])
+            self.assertEqual(archive.read("detections.csv"),
+                             (folder / "detections.csv").read_bytes())
+
+    def test_run_from_v1_3_0_is_still_found_and_zipped(self):
+        old = self.final_root / "old run"
+        (old / "raw data").mkdir(parents=True)
+        (old / "raw data" / "summary.json").write_text('{"video_id": "62f33e0ec8c4"}')
+        (old / "raw data" / "detections.csv").write_text("frame\n1\n")
+        (old / "Traffic Count Report.xlsx").write_bytes(b"report")
+        self.assertEqual(fr.find_folder(self.final_root, "62f33e0ec8c4"), old)
         self.assertIsNone(fr.find_folder(self.final_root, "nope"))
+        target = Path(self._tmp.name) / "old.zip"
+        fr.write_zip(old, target)
+        with zipfile.ZipFile(target) as archive:
+            self.assertEqual(sorted(archive.namelist()),
+                             ["Traffic Count Report.xlsx", "detections.csv"])
 
     def test_second_run_of_the_same_video_gets_its_own_folder(self):
         first, _ = self.publish()
@@ -298,7 +316,7 @@ class PublishTest(unittest.TestCase):
         second, _ = self.publish()
         self.assertEqual(second.name, first.name + " (2)")
 
-    def test_raw_results_survive_a_report_that_cannot_be_written(self):
+    def test_csv_files_survive_a_report_that_cannot_be_written(self):
         original = fr.write_report
 
         def broken(*args, **kwargs):
@@ -307,9 +325,15 @@ class PublishTest(unittest.TestCase):
         fr.write_report = broken
         self.addCleanup(setattr, fr, "write_report", original)
         folder, summary = self.publish()
-        self.assertTrue((folder / "raw data" / "crossings.csv").exists())
-        self.assertTrue((folder / "raw data" / "summary.json").exists())
+        self.assertIsNone(folder)
+        self.assertEqual(list(self.final_root.iterdir()), [])
+        self.assertEqual(sorted(p.name for p in self.work.iterdir()), [
+            "crossings_YOLOv11-S__UVH-26.csv",
+            "summary.json",
+            "vehicle_counts_YOLOv11-S__UVH-26.csv",
+        ])
         self.assertIn("no openpyxl", summary["report_error"])
+        self.assertNotIn("results_folder", summary)
 
 
 if __name__ == "__main__":
