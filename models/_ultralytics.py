@@ -103,10 +103,10 @@ class UltralyticsModel(BaseModel):
 
         detections = []
         for result in results:
-            for box in result.boxes:
-                native_class = self._model.names[int(box.cls[0])]
-                x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
-                detections.append(
-                    self.make_detection((x1, y1, x2, y2), float(box.conf[0]), native_class)
-                )
+            # Fetched from the graphics chip in one go. Asking for each number of
+            # each box separately took longer than some of the detection itself.
+            for x1, y1, x2, y2, confidence, label in result.boxes.data.tolist():
+                detections.append(self.make_detection(
+                    (int(x1), int(y1), int(x2), int(y2)), confidence,
+                    self._model.names[int(label)]))
         return detections
