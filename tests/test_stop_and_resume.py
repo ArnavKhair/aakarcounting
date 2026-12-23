@@ -90,6 +90,17 @@ class StopAndResumeTest(unittest.TestCase):
         second = self.run_video("timed", live_state=state, resume_frame=30)
         self.assertGreater(second["elapsed_seconds"], first["elapsed_seconds"])
 
+    def test_a_failing_detector_fails_the_run(self):
+        class Breaks(OneCar):
+            def detect(self, frame):
+                if frame[0, 0, 0] > 40:
+                    raise RuntimeError("out of memory")
+                return super().detect(frame)
+
+        with self.assertRaisesRegex(RuntimeError, "out of memory"):
+            processor.run_single_model(Breaks(), self.video, str(self.dir / "broken"),
+                                       counting_lines=LINE, road_labels=["Road"])
+
 
 if __name__ == "__main__":
     unittest.main()

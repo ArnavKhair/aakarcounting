@@ -66,7 +66,9 @@ def _rtdetr(**options):
 # Double boxes are kept here and dropped at replay, to see what that changes.
 MODELS = {
     "yolo11s": lambda: _yolo11(),
+    "yolo11s-1920": lambda: _yolo11(input_size=1920),
     "yolo11s-1280": lambda: _yolo11(input_size=1280),
+    "yolo11s-960": lambda: _yolo11(input_size=960),
     "yolo12s-1280": lambda: _yolo12(input_size=1280),
     "rtdetr-s": lambda: _rtdetr(),
 }

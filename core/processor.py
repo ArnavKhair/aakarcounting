@@ -25,6 +25,7 @@ import supervision as sv
 
 from core import config, overlay, taxonomy
 from core.base import BaseModel
+from core.feed import FrameFeed
 
 
 @dataclass
@@ -466,6 +467,9 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     start_time = time.time() - elapsed_before
     partial = False
 
+    # Works ahead of the loop below, which alone decides what has been counted:
+    # on a stop, the frames read ahead are dropped and read again on resuming.
+    feed = FrameFeed(cap, model.detect)
     try:
         while True:
             if stop_event and stop_event.is_set():
@@ -512,9 +516,10 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 if status_callback:
                     status_callback(f"[{model.name}] Resumed at frame {frame_num}")
 
-            ret, frame = cap.read()
-            if not ret:
+            upcoming = next(feed, None)
+            if upcoming is None:
                 break
+            frame, detections = upcoming
 
             if not line_zones:
                 height, width = frame.shape[:2]
@@ -537,7 +542,6 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                         minimum_crossing_threshold=0,
                     )]
 
-            detections = model.detect(frame)
             tracked: list[TrackedDetection] = []
 
             if detections:
@@ -643,11 +647,12 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 # a run that is killed loses at most one interval of rows.
                 detections_file.flush()
     finally:
+        elapsed = time.time() - start_time
+        feed.close()
         if not detections_file.closed:
             detections_file.flush()
             detections_file.close()
 
-    elapsed = time.time() - start_time
     cap.release()
 
     # Only a run that reached the end of the video is finished. A run that
