@@ -14,7 +14,7 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ### What's added
 
-- Faster processing. Large videos are now scaled down before the software looks for vehicles, and reading the video, finding vehicles and counting them happen at the same time instead of one after another.
+- Faster processing. On a MacBook Pro with an M2 Pro chip, 15-minute videos in 2880x1620 took 10 to 11 minutes instead of 29 to 31, and one in 1080p took 9 instead of 19. Large videos are now scaled down before the software looks for vehicles, and reading the video, finding vehicles and counting them happen at the same time instead of one after another. On a Mac, the part of the chip that is made for video now does the reading.
 - Support for NVIDIA cards on Windows. `setup.bat` now checks for an NVIDIA card and installs the version of PyTorch that can use it. On computers that are already set up, run `setup.bat` again. Not yet tried on a Windows computer.
 - Support for the graphics built into Intel processors, on Windows computers without an NVIDIA card. The software measures whether these or the processor itself is faster, and uses that. Run `setup.bat` again to get it. Not yet tried on a Windows computer.
 - Speed test. `python tools/speed_test.py video.mp4` takes about a minute and says how long 15 minutes of that video would take on this computer.

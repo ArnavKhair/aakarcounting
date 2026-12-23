@@ -59,6 +59,7 @@ core/
   base.py                   BaseModel interface
   taxonomy.py               Canonical vehicle classes
   processor.py              Detection → tracking → counting pipeline
+  video.py                  Opens a video, on a Mac with the part made for it
   feed.py                   Reads and detects ahead, so that the steps overlap
   video_queue.py            The processing queue and its worker thread
   estimate.py               How long a video will take on this computer

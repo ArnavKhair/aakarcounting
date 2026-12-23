@@ -26,6 +26,7 @@ import supervision as sv
 from core import config, overlay, taxonomy
 from core.base import BaseModel
 from core.feed import FrameFeed
+from core.video import open_video
 
 
 @dataclass
@@ -368,7 +369,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     detections_csv = os.path.join(output_dir, f"vehicle_counts_{safe_name}.csv")
     crossings_csv = os.path.join(output_dir, f"crossings_{safe_name}.csv")
 
-    cap = cv2.VideoCapture(video_path)
+    cap = open_video(video_path)
     if not cap.isOpened():
         raise ValueError(f"Cannot open video: {video_path}")
 

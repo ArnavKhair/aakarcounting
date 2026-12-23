@@ -106,7 +106,7 @@ class StopAndResumeTest(unittest.TestCase):
 
         self.run_video("stopped", stop_event=stop,
                        progress_callback=lambda n, total: n >= 30 and stop.set())
-        with mock.patch.object(processor.cv2, "VideoCapture", JumpsToTheWrongFrame):
+        with mock.patch.object(processor, "open_video", JumpsToTheWrongFrame):
             processor.run_single_model(Watches(), self.video, str(self.dir / "stopped"),
                                        counting_lines=LINE, road_labels=["Road"], resume_frame=30)
         self.assertEqual(seen, list(range(30, FRAMES)))

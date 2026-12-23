@@ -101,7 +101,7 @@ def _frames(cap, limit: int):
 
 
 def detect(clip, keys: list, limit: int = 0):
-    cap = cv2.VideoCapture(str(clip))
+    cap = processor.open_video(str(clip))
     if not cap.isOpened():
         raise SystemExit(f"Cannot open {clip}")
     fps = cap.get(cv2.CAP_PROP_FPS)
@@ -208,7 +208,7 @@ def count(saved: SavedDetections, lines, labels) -> dict:
     """One run of the app's own counting. Returns its result."""
     saved.load()
     with tempfile.TemporaryDirectory() as folder, \
-            mock.patch.object(processor.cv2, "VideoCapture", lambda path: _BlankVideo(saved)):
+            mock.patch.object(processor, "open_video", lambda path: _BlankVideo(saved)):
         return processor.run_single_model(saved, "clip", folder, counting_lines=lines,
                                           road_labels=labels)
 

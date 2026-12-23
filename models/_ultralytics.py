@@ -95,10 +95,9 @@ class UltralyticsModel(BaseModel):
         if self._model is None:
             raise RuntimeError(f"{self._model_name} not loaded. Call load() first.")
 
-        # Run at the frame's own resolution rather than the Ultralytics
-        # default of 640. On 720p input that default halves every object
-        # before the network sees it, which is what was losing distant
-        # two-wheelers.
+        # Not the Ultralytics default of 640. On 720p input that halves every
+        # object before the network sees it, which is what was losing distant
+        # two-wheelers. See config.INFERENCE_SIZE.
         results = self._model.predict(
             source=frame,
             conf=self._conf,
