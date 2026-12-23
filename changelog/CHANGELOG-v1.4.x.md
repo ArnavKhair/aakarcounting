@@ -26,7 +26,7 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 - One truck or bus could be counted two to four times, because it was detected as several trucks next to each other.
 - On Windows, NVIDIA cards were not used, even though v1.3.2 said they were. The version of PyTorch that `setup.bat` installed could only use the processor.
 - A video that was stopped and carried on could continue up to about half a second away from where it stopped, so a vehicle crossing at that moment could be missed or counted twice. It now continues from the exact frame. For a long video, this can take up to a minute before processing starts again.
-- Estimated processing times are now based on the picture size the software really checks. Videos processed with earlier versions are no longer used for the estimate, because they were slower.
+- Estimated processing times are now based on the picture size the software really checks. Videos processed with earlier versions are no longer used for the estimate, because they were slower. Earlier videos of the same size are used first, because large videos take longer to read.
 
 ### What's removed
 

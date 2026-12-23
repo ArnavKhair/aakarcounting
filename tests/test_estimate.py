@@ -40,6 +40,13 @@ class ProcessingSpeedTest(unittest.TestCase):
         for width, height in ((1920, 1080), (2880, 1620), (1280, 720)):
             self.assertEqual(self.speed.seconds_for({"frames": 500, "width": width, "height": height}), 30)
 
+    def test_runs_of_the_same_video_size_come_first(self):
+        self.speed.add_run(run("1920x1080", seconds=60))
+        self.speed.add_run(run("2880x1620", seconds=80))
+        for width, height, seconds in ((1920, 1080, 30), (2880, 1620, 40), (3840, 2160, 35)):
+            self.assertEqual(self.speed.seconds_for(
+                {"frames": 500, "width": width, "height": height}), seconds)
+
     def test_runs_from_before_pictures_were_scaled_down_do_not_count(self):
         old = run()
         del old["models"]["m"]["largest_picture"]

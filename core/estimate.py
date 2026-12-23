@@ -3,8 +3,12 @@
 The detector looks at every pixel of the picture it is given, so the time per
 frame grows with the size of that picture, and seconds per megapixel is one
 number that holds for videos of any resolution. Large videos are scaled down
-first (config.INFERENCE_SIZE), so it is the size after that which counts. It is taken from the runs this computer
-has already finished, which include everything a run spends time on.
+first (config.INFERENCE_SIZE), so it is the size after that which counts. It is
+taken from the runs this computer has already finished, which include everything
+a run spends time on.
+
+Reading a large video still takes longer than reading a small one, so runs of
+videos of the same size are used on their own when there are any.
 
 Another model, or the same one on the graphics chip instead of the processor,
 has a speed of its own, so only runs made the way the app works now count. The
@@ -32,8 +36,9 @@ def _megapixels(width: int, height: int) -> float:
 
 class ProcessingSpeed:
     def __init__(self):
-        # (model, device, largest picture) -> seconds per megapixel, oldest first
-        self._all_runs: dict[tuple, list[float]] = {}
+        # (model, device, largest picture) -> oldest first, for each run
+        # ((width, height) of the video, seconds per megapixel)
+        self._all_runs: dict[tuple, list[tuple]] = {}
         self._measured: dict[tuple, float] = {}  # from a speed test
         self._setup: Optional[tuple] = None      # what the app runs on now
 
@@ -42,7 +47,7 @@ class ProcessingSpeed:
         self._setup = (model_name, device, config.INFERENCE_SIZE)
 
     @property
-    def _runs(self) -> list[float]:
+    def _runs(self) -> list[tuple]:
         return self._all_runs.get(self._setup, [])
 
     @property
@@ -70,7 +75,7 @@ class ProcessingSpeed:
                 # Runs from before the device was recorded were on the processor.
                 setup = (name, run.get("device", "cpu"), run.get("largest_picture"))
                 runs = self._all_runs.get(setup, [])
-                self._all_runs[setup] = [*runs, seconds / megapixels][-RECENT_RUNS:]
+                self._all_runs[setup] = [*runs, ((width, height), seconds / megapixels)][-RECENT_RUNS:]
         except (KeyError, ValueError, TypeError, AttributeError, StopIteration):
             pass
 
@@ -86,5 +91,9 @@ class ProcessingSpeed:
             return None
         # The median: one run made while the computer was busy, or paused
         # overnight, should not move the estimate.
-        rate = statistics.median(self._runs) if self._runs else self._measured[self._setup]
+        size = (meta.get("width"), meta.get("height"))
+        rates = ([rate for run_size, rate in self._runs if run_size == size]
+                 or [rate for _, rate in self._runs]
+                 or [self._measured[self._setup]])
+        rate = statistics.median(rates)
         return round(megapixels * rate, 1)
