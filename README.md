@@ -59,19 +59,25 @@ core/
   base.py                   BaseModel interface
   taxonomy.py               Canonical vehicle classes
   processor.py              Detection → tracking → counting pipeline
+  feed.py                   Reads and detects ahead, so that the steps overlap
   video_queue.py            The processing queue and its worker thread
   estimate.py               How long a video will take on this computer
   overlay.py                Annotated frame rendering
 models/
   __init__.py               MODEL_REGISTRY
   _device.py                Picks the graphics chip when there is one
+  _boxes.py                 One box per vehicle
+  _openvino.py              Faster detection without an NVIDIA card or Apple's chip
   _ultralytics.py           Shared YOLO loading + inference
   yolov11s_uvh26.py         YOLOv11-S (14 Indian vehicle types)
   _rtdetr.py                RT-DETR loading + inference
   rtdetrv2s_uvh26.py        RT-DETRv2-S, being evaluated; the app does not use it yet
 tools/
   compare_models.py         Compares models and counting rules with a manual count
+  line_strips.py            Pictures for counting a video by eye, without a detector
   motion_heatmap.py         Shows where traffic moves, for placing lines
+  setup_graphics.py         Installs the PyTorch for NVIDIA cards (used by setup.bat)
+  speed_test.py             How fast this computer processes a video
 ```
 
 ## Model
@@ -82,7 +88,15 @@ tools/
 
 Model weights are not in the repo. Each model downloads its own from HuggingFace on first use into `models/weights/`.
 
-The model runs on an NVIDIA card or Apple's graphics chip when there is one, and on the processor otherwise.
+The model runs on an NVIDIA card or Apple's graphics chip when there is one. Otherwise it runs with OpenVINO, on the graphics built into an Intel processor or on the processor itself, whichever is faster.
+
+To see how fast a computer is, close other programs and run:
+
+```sh
+python tools/speed_test.py path/to/video.mp4
+```
+
+It takes about a minute and says how long 15 minutes of that video would take.
 
 ## Canonical Taxonomy
 
@@ -113,9 +127,10 @@ All settings in `core/config.py`:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `INFERENCE_SIZE` | `None` | `None` = native resolution |
+| `INFERENCE_SIZE` | 1280 | Larger videos are scaled down to this before detection. Bigger is not better: see the comment in the file |
 | `DEFAULT_CONFIDENCE` | 0.25 | Detection confidence threshold |
 | `MAX_BOX_OVERLAP` | 0.7 | Boxes that overlap more than this are taken for one vehicle |
+| `MAX_HEAVY_OVERLAP` | 0.3 | The same for two boxes that are both a truck, bus or LCV |
 | `MIN_TRACK_FRAMES_TO_COUNT` | 3 | Minimum track frames to count a crossing |
 | `LINE_POSITION` | 0.35 | Fallback line position (fraction of frame height) |
 
