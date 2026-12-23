@@ -8,7 +8,7 @@ entry *is* the version bump. Never put a version number anywhere else.
 
 ### Log while you work
 
-At the top of the current parent changelog (`changelog/CHANGELOG-v1.3.x.md`), directly under the
+At the top of the current parent changelog (`changelog/CHANGELOG-v1.4.x.md`), directly under the
 `## Version Goal` block and its `---`, keep a section headed exactly `## Unreleased`:
 
 ```markdown
@@ -54,8 +54,8 @@ If nothing user-visible changed since the last push, still add a version entry: 
 
 ### New parent version
 
-If the work starts a new parent version (e.g. `v1.3`), **ask the user first**. Then create
-`changelog/CHANGELOG-v1.3.x.md` with the same header as the current file: `# Parent Update: v1.3`,
+If the work starts a new parent version (e.g. `v1.5`), **ask the user first**. Then create
+`changelog/CHANGELOG-v1.5.x.md` with the same header as the current file: `# Parent Update: v1.5`,
 a one-line summary, `**Branch:**`, and `## Version Goal`.
 
 ### Hook setup
