@@ -1,0 +1,95 @@
+import tempfile
+import threading
+import time
+import unittest
+import warnings
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from core import processor
+from core.base import BaseModel
+
+FRAMES = 60
+LINE = [((160, 0), (160, 240))]
+
+
+class OneCar(BaseModel):
+    """A car driving left to right. The detector is sure of it at first and
+    less so later on, when it crosses the line: its average over the whole
+    drive is good enough to count, the average of the second half is not."""
+
+    name = "fake"
+    native_classes = ["Sedan"]
+
+    def __init__(self):
+        self.frame = 0
+
+    def load(self):
+        pass
+
+    def detect(self, frame):
+        # The frame number is painted into the picture, so a resumed run gets
+        # the detection that belongs to the frame it is on.
+        n = int(round(frame[:, :, 0].mean() / 4))
+        x = 20 + n * 4
+        return [self.make_detection((x, 100, x + 60, 140), 0.9 if n < 25 else 0.5, "Sedan")]
+
+
+class StopAndResumeTest(unittest.TestCase):
+    def setUp(self):
+        warnings.simplefilter("ignore")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.video = str(self.dir / "video.avi")
+        writer = cv2.VideoWriter(self.video, cv2.VideoWriter_fourcc(*"MJPG"), 25, (320, 240))
+        for n in range(FRAMES):
+            writer.write(np.full((240, 320, 3), n * 4, np.uint8))
+        writer.release()
+
+    def run_video(self, name, **kwargs):
+        return processor.run_single_model(
+            OneCar(), self.video, str(self.dir / name),
+            counting_lines=LINE, road_labels=["Road"], **kwargs)
+
+    def test_a_stop_leaves_no_mark_on_the_counts(self):
+        expected = self.run_video("whole")
+        self.assertEqual(expected["total_crossings"], 1)
+
+        for stop_at in (5, 25, 27, 28, 29, 50):
+            with self.subTest(stop_at=stop_at):
+                out, stop, state = f"stop{stop_at}", threading.Event(), {}
+                first = self.run_video(
+                    out, live_state=state, stop_event=stop,
+                    progress_callback=lambda n, total: n >= stop_at and stop.set())
+                self.assertTrue(first["partial"])
+                resumed = self.run_video(out, live_state=state, resume_frame=stop_at)
+                self.assertFalse(resumed["partial"])
+                for key in ("road_counts", "total_detections", "tracks_seen_anywhere"):
+                    self.assertEqual(resumed[key], expected[key], key)
+                self.assertEqual(state, {})
+
+    def test_elapsed_time_counts_processing_only(self):
+        stop, pause, resume, state = (threading.Event(), threading.Event(), threading.Event(), {})
+
+        def on_progress(n, total):
+            time.sleep(0.005)
+            if n == 10:
+                pause.set()
+            elif n == 30:
+                stop.set()
+
+        first = self.run_video(
+            "timed", live_state=state, stop_event=stop, pause_event=pause, resume_event=resume,
+            progress_callback=on_progress,
+            pause_callback=lambda n, total: threading.Timer(1.0, resume.set).start())
+        self.assertGreaterEqual(first["elapsed_seconds"], 0.15)
+        self.assertLess(first["elapsed_seconds"], 0.9)   # without the pause
+        second = self.run_video("timed", live_state=state, resume_frame=30)
+        self.assertGreater(second["elapsed_seconds"], first["elapsed_seconds"])
+
+
+if __name__ == "__main__":
+    unittest.main()

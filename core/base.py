@@ -47,6 +47,11 @@ class BaseModel(ABC):
         """
         return taxonomy.canonical_set(self.native_classes)
 
+    @property
+    def device(self) -> str:
+        """What the model runs on once loaded: "cpu", "cuda" or "mps"."""
+        return "cpu"
+
     @abstractmethod
     def load(self):
         """Fetch weights if needed and prepare for inference."""

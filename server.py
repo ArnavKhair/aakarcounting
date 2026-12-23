@@ -1,7 +1,7 @@
 """FastAPI server for the Vehicle Counting AI web interface.
 
-Serves the 4-screen HTML/CSS/JS frontend and exposes REST + WebSocket
-endpoints for video upload, processing, and results.
+Serves the HTML/CSS/JS frontend and exposes REST + WebSocket endpoints for
+video upload, the processing queue, and results.
 
 Usage:
     python server.py          # starts on port 8080
@@ -11,7 +11,6 @@ import asyncio
 import base64
 import json
 import os
-import queue
 import re
 import shutil
 import sys
@@ -28,15 +27,20 @@ from fastapi import Body, FastAPI, File, HTTPException, UploadFile, WebSocket, W
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
+from core import final_results
+from core.estimate import ProcessingSpeed
 from core.media import create_preview, is_browser_playable, probe_video
-from core.processor import load_checkpoint
+from core.processor import delete_checkpoint, load_checkpoint
+from core.video_queue import DONE, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
 
 # ── Paths ──────────────────────────────────────────────────────────────────
 
 PROJECT_ROOT = Path(__file__).parent
 INTERFACE_DIR = PROJECT_ROOT / "interface"
 OUTPUT_DIR = PROJECT_ROOT / "outputs"
+FINAL_RESULTS_DIR = PROJECT_ROOT / "Final Results"
 CHANGELOG_DIR = PROJECT_ROOT / "changelog"
 
 # Temp directory for uploaded videos
@@ -77,35 +81,39 @@ app.add_middleware(
 video_store: dict[str, dict] = {}
 
 
-class Session:
-    """The state of one processing run.
+COUNTING_METHOD = "Line crossing (ByteTrack + LineZone)"
 
-    stop/pause/resume are separate because stopping and pausing mean
-    different things to the user: a stop ends the run, a pause holds it
-    where it is and lets it carry on from the same frame.
+
+_VIDEO_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def _load_summary(video_id: str) -> Optional[dict]:
+    """The saved summary of a finished run, or None.
+
+    The id comes from the request, so anything that is not an id this server
+    hands out is refused before it is used in a path.
     """
-
-    def __init__(self):
-        self.stop_event = threading.Event()
-        self.pause_event = threading.Event()
-        self.resume_event = threading.Event()
-        self.thread: threading.Thread | None = None
-
-    def stop(self):
-        self.stop_event.set()
-        # A run that is paused waits on resume_event, so a stop has to wake
-        # it up as well or the thread sits there until the client reconnects.
-        self.resume_event.set()
-
-    def pause(self):
-        self.pause_event.set()
-
-    def resume(self):
-        self.resume_event.set()
+    if not _VIDEO_ID.fullmatch(video_id):
+        return None
+    path = OUTPUT_DIR / video_id / final_results.SUMMARY_NAME
+    if not path.is_file():
+        folder = final_results.find_folder(FINAL_RESULTS_DIR, video_id)
+        if folder is None:
+            return None
+        path = folder / final_results.RAW_DIR / final_results.SUMMARY_NAME
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 
-# Active processing sessions: video_id -> Session
-active_sessions: dict[str, Session] = {}
+def _final_dir(video_id: str) -> Optional[Path]:
+    """The Final Results folder of a finished run, or None."""
+    if not _VIDEO_ID.fullmatch(video_id):
+        return None
+    summary = _load_summary(video_id)
+    name = summary.get("results_folder") if summary else None
+    if name and (FINAL_RESULTS_DIR / name).is_dir():
+        return FINAL_RESULTS_DIR / name
+    return final_results.find_folder(FINAL_RESULTS_DIR, video_id)
 
 
 # ── REST endpoints ─────────────────────────────────────────────────────────
@@ -122,8 +130,13 @@ async def get_version():
 
 
 @app.post("/upload")
-async def upload_video(file: UploadFile = File(...)):
-    """Accept a video file, save to temp dir, return metadata."""
+def upload_video(file: UploadFile = File(...)):
+    """Accept a video file, save it to the temp dir and add it to the queue as
+    a draft. Returns its metadata.
+
+    Not async: copying and probing a large file here would otherwise hold up
+    the live view of the video being processed at the same time.
+    """
     allowed = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
     ext = Path(file.filename or "video.mp4").suffix.lower()
     if ext not in allowed:
@@ -162,14 +175,21 @@ async def upload_video(file: UploadFile = File(...)):
     if not original_playable:
         preview_path = dest.with_name(f"{dest.stem}_preview.mp4")
 
+    first_frame_path = dest.with_name(f"{dest.stem}_first.jpg")
+    if not _save_first_frame(dest, first_frame_path):
+        os.remove(dest)
+        raise HTTPException(400, "Could not read a frame from the video")
+
     duration = frame_count / fps if fps > 0 else 0
 
     meta = {
         "video_id": video_id,
         "filename": file.filename,
         "path": str(dest),
+        "first_frame_path": str(first_frame_path),
         "preview_path": str(preview_path),
         "preview_ready": original_playable,
+        "preview_failed": False,
         "original_playable": original_playable,
         "width": width,
         "height": height,
@@ -190,20 +210,84 @@ async def upload_video(file: UploadFile = File(...)):
             daemon=True,
         ).start()
 
+    video_queue.add(video_id, meta)
+    if not processing_speed.known:
+        threading.Thread(target=_test_speed, args=(first_frame_path,), daemon=True).start()
     return meta
+
+
+# The drawing screen is as wide as this in video pixels at most. Enough to
+# place a line precisely, without sending 4K stills to a grid of thumbnails.
+FIRST_FRAME_MAX_WIDTH = 1920
+
+
+def _save_first_frame(src: Path, dest: Path) -> bool:
+    """Save the first frame as a JPEG, read with the decoder processing uses.
+
+    The drawing screen shows this at once instead of waiting for a playable
+    preview, and the queue screens use it as the thumbnail.
+    """
+    cap = cv2.VideoCapture(str(src))
+    try:
+        ok, frame = cap.read()
+    finally:
+        cap.release()
+    if not ok or frame is None:
+        return False
+    h, w = frame.shape[:2]
+    if w > FIRST_FRAME_MAX_WIDTH:
+        size = (FIRST_FRAME_MAX_WIDTH, round(h * FIRST_FRAME_MAX_WIDTH / w))
+        frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if ok:
+        dest.write_bytes(buf.tobytes())
+    return bool(ok)
+
+
+# One preview at a time. A batch of videos would otherwise start as many
+# transcodes at once, all competing with the counting.
+_preview_slot = threading.Semaphore(1)
 
 
 def _make_preview(video_id: str, src: Path, dest: Path, video_codec: str):
     """Transcode a browser-playable preview in the background."""
-    try:
-        create_preview(src, dest, video_codec)
-    except Exception as exc:
-        print(f"[Preview] Could not prepare a preview for {video_id}: {exc}")
-        return
-    meta = video_store.get(video_id)
-    if meta is not None:
+    with _preview_slot:
+        meta = video_store.get(video_id)
+        if meta is None:
+            return  # removed while it was waiting its turn
+        try:
+            create_preview(src, dest, video_codec)
+        except Exception as exc:
+            meta["preview_failed"] = True
+            print(f"[Preview] Could not prepare a preview for {video_id}: {exc}")
+            return
+        if video_id not in video_store:
+            dest.unlink(missing_ok=True)
+            return
         meta["preview_ready"] = True
     print(f"[Preview] Ready for {video_id}")
+
+
+def _delete_upload(video_id: str):
+    """Forget an uploaded video and free the disk space it took. Results are
+    kept elsewhere and are not touched."""
+    video_store.pop(video_id, None)
+    for path in UPLOAD_DIR.glob(f"{video_id}*"):
+        try:
+            path.unlink()
+        except OSError as exc:
+            # Windows will not delete a file that is still open. The whole
+            # folder goes when the app closes.
+            print(f"[Queue] Could not delete {path.name}: {exc}")
+
+
+@app.get("/api/video/{video_id}/frame")
+def get_first_frame(video_id: str):
+    """The first frame of the video, without any lines on it."""
+    meta = video_store.get(video_id)
+    if not meta:
+        raise HTTPException(404, "Video not found")
+    return FileResponse(meta["first_frame_path"], media_type="image/jpeg")
 
 
 @app.get("/api/video/{video_id}/status")
@@ -214,6 +298,7 @@ async def get_video_status(video_id: str):
         raise HTTPException(404, "Video not found")
     return {
         "preview_ready": bool(meta.get("preview_ready")),
+        "preview_failed": bool(meta.get("preview_failed")),
         "original_playable": bool(meta.get("original_playable")),
     }
 
@@ -358,63 +443,137 @@ def line_preview(video_id: str, payload: dict = Body(...)):
 
 @app.get("/api/results/{video_id}")
 async def get_results(video_id: str):
-    """Return summary.json contents for a completed run."""
-    output_dir = OUTPUT_DIR / video_id
-    summary_path = output_dir / "summary.json"
-    if not summary_path.exists():
+    """Return the saved summary of a completed run."""
+    summary = _load_summary(video_id)
+    if summary is None:
         raise HTTPException(404, "Results not found")
-    with open(summary_path) as f:
-        return JSONResponse(json.load(f))
+    return JSONResponse(summary)
 
 
-@app.get("/api/checkpoint/{video_id}")
-async def check_checkpoint(video_id: str):
-    """Report whether an interrupted run can be resumed for this video."""
-    from core.processor import build_fingerprint, fingerprint_mismatch, load_checkpoint
-    output_dir = OUTPUT_DIR / video_id
-    checkpoint = load_checkpoint(str(output_dir))
-    if checkpoint is None:
-        return {"exists": False}
+# ── Queue endpoints ────────────────────────────────────────────────────────
 
-    # The counting lines are drawn on the next screen, so only the video and
-    # the frame rate can be compared here. The line check runs when the
-    # processing itself starts.
-    meta = video_store.get(video_id)
-    if meta is None:
-        mismatch = "video is no longer loaded"
+def _queue_call(action, *args):
+    """Run a queue action and return the queue as it is afterwards."""
+    try:
+        action(*args)
+    except UnknownVideo as exc:
+        raise HTTPException(404, str(exc))
+    except QueueError as exc:
+        raise HTTPException(409, str(exc))
+    return video_queue.snapshot()
+
+
+@app.get("/api/queue")
+def get_queue():
+    return video_queue.snapshot()
+
+
+@app.put("/api/queue/{video_id}/annotations")
+def save_annotations(video_id: str, annotations: list[dict] = Body(...)):
+    """Save the roads and counting lines drawn on one video."""
+    return _queue_call(video_queue.set_annotations, video_id, annotations)
+
+
+@app.post("/api/queue/submit")
+def submit_queue():
+    """Queue every newly set-up video and start processing."""
+    return _queue_call(video_queue.submit)
+
+
+@app.post("/api/queue/order")
+def order_queue(video_ids: list[str] = Body(...)):
+    return _queue_call(video_queue.reorder, video_ids)
+
+
+@app.post("/api/queue/start")
+def start_queue():
+    return _queue_call(video_queue.start)
+
+
+@app.post("/api/queue/stop")
+def stop_queue():
+    return _queue_call(video_queue.stop_all)
+
+
+@app.post("/api/queue/pause")
+def pause_queue():
+    return _queue_call(video_queue.pause)
+
+
+@app.post("/api/queue/resume")
+def resume_queue():
+    return _queue_call(video_queue.unpause)
+
+
+@app.post("/api/queue/{video_id}/stop")
+def stop_video(video_id: str):
+    return _queue_call(video_queue.stop_video, video_id)
+
+
+@app.post("/api/queue/{video_id}/retry")
+def retry_video(video_id: str):
+    return _queue_call(video_queue.retry, video_id)
+
+
+@app.delete("/api/queue/{video_id}")
+def remove_video(video_id: str):
+    """Take a video off the queue. A finished video keeps its results."""
+    snapshot = _queue_call(video_queue.remove, video_id)
+    _delete_upload(video_id)
+    return snapshot
+
+
+@app.get("/api/download")
+def download_queue_results():
+    """Download every finished video in the queue as one ZIP."""
+    return _send_zip(_finished_videos())
+
+
+@app.get("/api/download/{video_id}")
+def download_results(video_id: str):
+    """Download the ZIP offered on one video's results page: the same one as
+    for the whole queue. Only a video that is no longer in the queue, such as
+    one from before the app was last started, comes on its own."""
+    finished = _finished_videos()
+    if video_id not in finished:
+        finished = {video_id: video_id}
+    return _send_zip(finished)
+
+
+def _finished_videos() -> dict:
+    """The videos in the queue that are done: video_id -> file name."""
+    return {item["video_id"]: str(item["filename"])
+            for item in video_queue.snapshot()["items"] if item["status"] == DONE}
+
+
+def _send_zip(videos: dict):
+    """Build the ZIP in a temporary file and send it. The detections of long
+    videos are too large to hold in memory."""
+    import datetime
+    folders, missing = [], []
+    for video_id, name in videos.items():
+        folder = _final_dir(video_id)
+        if folder is not None and (folder / final_results.REPORT_NAME).is_file():
+            folders.append(folder)
+        else:
+            missing.append(name)
+    if not folders:
+        raise HTTPException(404, "There is no Excel report to download. "
+                                 "Its folder may have been moved or renamed.")
+    if len(videos) == 1:
+        zip_name = folders[0].name
     else:
-        fingerprint = build_fingerprint(meta["path"], meta.get("fps") or 30.0)
-        mismatch = fingerprint_mismatch(
-            checkpoint, fingerprint, fields=("video_path", "fps")
-        )
-
-    return {
-        "exists": True,
-        "frame_num": checkpoint["frame_num"],
-        "total_frames": checkpoint.get("total_frames", 0),
-        "resumable": mismatch is None,
-        "reason": mismatch,
-    }
-
-
-@app.delete("/api/checkpoint/{video_id}")
-async def clear_checkpoint(video_id: str):
-    """Delete the checkpoint for this video, so the next run starts fresh."""
-    from core.processor import delete_checkpoint
-    delete_checkpoint(str(OUTPUT_DIR / video_id))
-    return {"cleared": True}
-
-
-@app.get("/api/download/{video_id}/{filename}")
-async def download_file(video_id: str, filename: str):
-    """Download a CSV or JSON file from the output directory."""
-    output_dir = OUTPUT_DIR / video_id
-    file_path = output_dir / filename
-    if not file_path.exists():
-        raise HTTPException(404, "File not found")
-    if not filename.endswith((".csv", ".json")):
-        raise HTTPException(400, "Only CSV and JSON files can be downloaded")
-    return FileResponse(file_path, filename=filename)
+        zip_name = final_results.safe_folder_name("Traffic Count Results", datetime.datetime.now())
+    handle, zip_path = tempfile.mkstemp(prefix="vcai_results_", suffix=".zip")
+    os.close(handle)
+    try:
+        final_results.write_zip(folders, zip_path, missing)
+    except Exception as exc:
+        os.unlink(zip_path)
+        raise HTTPException(500, f"Could not create the ZIP file: {exc}")
+    return FileResponse(zip_path, media_type="application/zip",
+                        filename=f"{zip_name}.zip",
+                        background=BackgroundTask(os.unlink, zip_path))
 
 
 # ── Static file serving ────────────────────────────────────────────────────
@@ -425,6 +584,7 @@ mimetypes.add_type("text/css", ".css")
 
 
 _NO_CACHE = {"Cache-Control": "no-cache"}
+_SCREENS = {"file-input", "queue-setup", "option1", "processing", "results"}
 
 
 def _serve_file(file_path: Path):
@@ -446,8 +606,7 @@ async def serve_shared(path: str):
 @app.get("/{screen}/")
 async def serve_screen(screen: str):
     """Serve index.html for each screen."""
-    allowed = {"file-input", "option1", "processing", "results"}
-    if screen not in allowed:
+    if screen not in _SCREENS:
         raise HTTPException(404, "Screen not found")
     index = INTERFACE_DIR / screen / "index.html"
     if not index.exists():
@@ -458,8 +617,7 @@ async def serve_screen(screen: str):
 @app.get("/{screen}/{path:path}")
 async def serve_screen_static(screen: str, path: str):
     """Serve static assets (CSS, JS, images) for each screen."""
-    allowed = {"file-input", "option1", "processing", "results", "shared"}
-    if screen not in allowed:
+    if screen not in _SCREENS:
         raise HTTPException(404, "Not found")
     file_path = INTERFACE_DIR / screen / path
     if file_path.exists() and file_path.is_file():
@@ -467,340 +625,313 @@ async def serve_screen_static(screen: str, path: str):
     raise HTTPException(404, "Not found")
 
 
-# ── WebSocket processing ───────────────────────────────────────────────────
+# ── Live view ──────────────────────────────────────────────────────────────
+
+class Viewer:
+    """One open page. Holds only the newest message of each type.
+
+    Every message describes how things are now, so a page that falls behind
+    skips to the latest instead of working through a backlog, and a slow
+    browser can never hold up the counting.
+    """
+
+    def __init__(self, websocket: WebSocket):
+        self._websocket = websocket
+        self._pending: dict[str, object] = {}
+        self._wake = asyncio.Event()
+
+    def put(self, msg_type: str, data):
+        # Taken out first, so messages go out in the order they last changed.
+        self._pending.pop(msg_type, None)
+        self._pending[msg_type] = data
+        self._wake.set()
+
+    async def send_forever(self):
+        while True:
+            await self._wake.wait()
+            self._wake.clear()
+            pending, self._pending = self._pending, {}
+            for msg_type, data in pending.items():
+                await self._websocket.send_text(json.dumps({"type": msg_type, "data": data}))
+
+
+class Broadcaster:
+    """Passes messages from the worker thread to every open page."""
+
+    def __init__(self):
+        self._viewers: set[Viewer] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def has_viewers(self) -> bool:
+        return bool(self._viewers)
+
+    def add(self, viewer: Viewer):
+        self._loop = asyncio.get_running_loop()
+        self._viewers.add(viewer)
+
+    def remove(self, viewer: Viewer):
+        self._viewers.discard(viewer)
+
+    def send(self, msg_type: str, data):
+        """Safe to call from any thread. Never blocks."""
+        if not self._viewers:
+            return
+        try:
+            self._loop.call_soon_threadsafe(self._deliver, msg_type, data)
+        except RuntimeError:
+            pass  # the server is shutting down
+
+    def _deliver(self, msg_type: str, data):
+        for viewer in self._viewers:
+            viewer.put(msg_type, data)
+
+
+broadcaster = Broadcaster()
+
+# The newest annotated frame, so a page opened while a video is paused has a
+# picture to show: (video_id, frame)
+_live_frame: Optional[tuple] = None
+
+
+def _encode_live_frame(video_id: str, frame) -> dict:
+    _, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return {"video_id": video_id, "jpeg": base64.b64encode(buffer).decode("ascii")}
+
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    await websocket.accept()
-    print("[WS] Client connected")
-    current_session: Session | None = None
-    loop = asyncio.get_event_loop()
+    """Show the queue and the video being processed, live.
 
-    try:
-        while True:
-            raw = await websocket.receive_text()
-            msg = json.loads(raw)
-            msg_type = msg.get("type", "")
-            data = msg.get("data", {})
-            print(f"[WS] Received: {msg_type}")
-
-            if msg_type == "start_processing":
-                video_id = data.get("video_id")
-                annotations = data.get("annotations", [])
-                resume_frame = data.get("resume_frame")
-
-                if not video_id or video_id not in video_store:
-                    print(f"[WS] Error: Invalid video ID '{video_id}'")
-                    await _ws_send(websocket, "error", {"message": "Invalid video ID"})
-                    continue
-
-                # A run for this video may still be going -- the client
-                # reconnects automatically, and a reconnect re-sends this
-                # message. Stop the old run and wait for it to clear out
-                # before starting another, or two threads would process the
-                # same video and race to write the same checkpoint, with the
-                # dying one writing a checkpoint from further along the
-                # video than the live one.
-                previous = active_sessions.get(video_id)
-                if previous is not None and previous.thread is not None \
-                        and previous.thread.is_alive():
-                    print(f"[WS] Stopping the previous run for {video_id} first")
-                    previous.stop()
-                    previous.thread.join(timeout=60)
-
-                # With no explicit frame, pick up from the checkpoint if there
-                # is one. That is what makes a reconnect pick up where the
-                # interrupted run left off instead of starting over.
-                if not resume_frame:
-                    existing = load_checkpoint(str(OUTPUT_DIR / video_id))
-                    if existing:
-                        resume_frame = existing["frame_num"]
-
-                print(f"[WS] Starting processing for {video_id}, "
-                      f"{len(annotations)} annotations, resume_frame={resume_frame}")
-
-                session = Session()
-                active_sessions[video_id] = session
-                current_session = session
-
-                # Run processing in background thread
-                thread = threading.Thread(
-                    target=_run_processing,
-                    args=(websocket, loop, video_id, annotations, session, resume_frame),
-                    daemon=True,
-                )
-                session.thread = thread
-                thread.start()
-
-            elif msg_type == "pause_processing":
-                print("[WS] Pause requested")
-                if current_session is not None:
-                    current_session.pause()
-
-            elif msg_type == "resume_processing":
-                print("[WS] Resume requested")
-                if current_session is not None:
-                    current_session.resume()
-
-            elif msg_type == "stop_processing":
-                print("[WS] Stop requested")
-                if current_session is not None:
-                    current_session.stop()
-
-    except WebSocketDisconnect:
-        print("[WS] Client disconnected")
-        if current_session is not None:
-            current_session.stop()
-    except Exception as e:
-        print(f"[WS] Error: {e}")
-        try:
-            await _ws_send(websocket, "error", {"message": str(e)})
-        except Exception:
-            pass
-
-
-async def _ws_send(websocket: WebSocket, msg_type: str, data: dict):
-    """Send a JSON message over WebSocket (thread-safe)."""
-    try:
-        payload = json.dumps({"type": msg_type, "data": data})
-        await websocket.send_text(payload)
-    except Exception as e:
-        print(f"[WS] Send error ({msg_type}): {e}")
-
-
-class FrameSender:
-    """Sends preview frames without letting a slow client stall the run.
-
-    The preview used to be sent straight from the processing thread, and the
-    send waited for the WebSocket to accept it. On a long video that is
-    thousands of sends, each one a place for the inference loop to sit
-    waiting on a browser.
-
-    Frames go through a short queue instead. If the client cannot keep up,
-    the queue fills and frames are dropped -- the preview skips ahead rather
-    than the counting falling behind.
+    A page only watches. Connecting starts nothing and leaving stops nothing:
+    the queue is changed through the /api/queue endpoints.
     """
-
-    def __init__(self, websocket, loop, maxsize: int = 2):
-        self._websocket = websocket
-        self._loop = loop
-        self._queue: queue.Queue = queue.Queue(maxsize=maxsize)
-        self._closed = False
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-
-    def send(self, payload: str):
-        if self._closed:
-            return
-        try:
-            self._queue.put_nowait(payload)
-        except queue.Full:
-            # The client is behind. Skip this frame.
-            pass
-
-    def _run(self):
+    await websocket.accept()
+    viewer = Viewer(websocket)
+    broadcaster.add(viewer)
+    viewer.put("queue", video_queue.snapshot())
+    if _live_frame is not None:
+        viewer.put("frame", _encode_live_frame(*_live_frame))
+    sender = asyncio.create_task(viewer.send_forever())
+    try:
         while True:
-            payload = self._queue.get()
-            if payload is None:
-                break
-            _ws_send_sync(self._websocket, self._loop, "frame", payload)
-
-    def close(self):
-        self._closed = True
-        try:
-            self._queue.put_nowait(None)
-        except queue.Full:
-            pass
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        broadcaster.remove(viewer)
+        sender.cancel()
 
 
-def _ws_send_sync(websocket: WebSocket, loop: asyncio.AbstractEventLoop,
-                  msg_type: str, data: dict):
-    """Send a WebSocket message from a background thread."""
-    try:
-        future = asyncio.run_coroutine_threadsafe(
-            _ws_send(websocket, msg_type, data), loop
-        )
-        future.result(timeout=5)
-    except Exception as e:
-        print(f"[WS] _ws_send_sync error ({msg_type}): {e}")
+# ── Processing ─────────────────────────────────────────────────────────────
+
+_model = None
+_model_lock = threading.Lock()
 
 
-def _run_processing(
-    websocket: WebSocket,
-    loop: asyncio.AbstractEventLoop,
-    video_id: str,
-    annotations: list,
-    session: Session,
-    resume_frame: int = None,
-):
-    """Run the processing pipeline in a background thread."""
-    stop_event = session.stop_event
-    frame_sender = None
-    try:
-        meta = video_store[video_id]
-        video_path = meta["path"]
-
-        # Create output directory
-        output_dir = OUTPUT_DIR / video_id
-        os.makedirs(output_dir, exist_ok=True)
-
-        # Convert annotations to processor format (normalized -> pixel coords)
-        # Scale against the frames the model will actually see, read from
-        # the video itself rather than the size recorded at upload.
-        frame_w, frame_h = _decoded_frame_size(
-            video_path, meta.get("width", 1920), meta.get("height", 1080)
-        )
-        counting_lines, road_labels = _convert_annotations(
-            annotations, frame_w, frame_h,
-        )
-        run_line = (f"[Processing] video={video_path} frame={frame_w}x{frame_h}, "
-                    f"normalized={[a.get('normalized', False) for a in annotations]}, "
-                    f"annotations={json.dumps(annotations)}, "
-                    f"lines={counting_lines}, labels={road_labels}")
-        print(run_line)
-        try:
-            os.makedirs(DEBUG_DIR, exist_ok=True)
-            with open(DEBUG_DIR / "processing.log", "a", encoding="utf-8") as f:
-                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + run_line + "\n")
-        except Exception:
-            pass
-
-        # Import and run the processor
-        from core.processor import run_single_model
+def _get_model():
+    """The detection model, loaded once and kept for the videos that follow.
+    Call with _model_lock held."""
+    global _model
+    if _model is None:
         from models import create
-
-        _ws_send_sync(websocket, loop, "status", {"text": "Loading model..."})
-        print("[Processing] Loading model...")
         model = create("yolov11s_uvh26")
         model.load()
+        processing_speed.use(model.name, model.device)
+        _model = model
+    return _model
 
-        start_time = time.time()
 
-        def on_status(msg):
-            print(f"[Processing] Status: {msg}")
-            _ws_send_sync(websocket, loop, "status", {"text": msg})
+processing_speed = ProcessingSpeed()
+processing_speed.load(OUTPUT_DIR)
 
-        def on_progress(frame_num, total_frames):
-            if frame_num % 10 != 0 and frame_num != total_frames:
+
+def _test_speed(frame_path: Path):
+    """Get the first estimate after a start: load the model, which tells which
+    earlier runs to go by, and if there are none, time it on one frame. Takes
+    a few seconds; the first run waits for it, as both use the model."""
+    try:
+        with _model_lock:
+            model = _get_model()
+            if processing_speed.known:
+                video_queue.changed()
                 return
-            elapsed = time.time() - start_time
-            percent = (frame_num / total_frames * 100) if total_frames > 0 else 0
-            fps = frame_num / elapsed if elapsed > 0 else 0
-            eta = (total_frames - frame_num) / fps if fps > 0 else 0
-            _ws_send_sync(websocket, loop, "progress", {
-                "frame": frame_num,
-                "total": total_frames,
-                "percent": round(percent, 1),
-                "fps": round(fps, 1),
-                "eta_seconds": round(eta, 1),
-            })
+            frame = cv2.imread(str(frame_path))
+            model.detect(frame)   # the first call also sets the model up
+            times = []
+            for _ in range(3):
+                started = time.perf_counter()
+                model.detect(frame)
+                times.append(time.perf_counter() - started)
+            h, w = frame.shape[:2]
+            processing_speed.set_measured(sorted(times)[1], w, h)
+        video_queue.changed()
+    except Exception as exc:
+        # Only the estimate is lost. A model that will not load is reported
+        # when a video is processed.
+        print(f"[Estimate] The speed test failed: {exc}")
 
-        frame_count = [0]
-        frame_sender = FrameSender(websocket, loop)
 
-        def on_frame(annotated_frame, frame_num, total_frames):
-            frame_count[0] += 1
-            if frame_count[0] <= 3:
-                print(f"[Processing] Frame {frame_num}, shape={annotated_frame.shape}")
-            # Encode frame as JPEG and send via WebSocket
-            _, buffer = cv2.imencode(".jpg", annotated_frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-            b64 = base64.b64encode(buffer).decode("utf-8")
-            frame_sender.send(b64)
+def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
+    """Count one video from start to finish. Called by the queue's worker.
 
-        # Import summary writers
-        from core.processor import _write_native_summary, _write_canonical_summary
+    Returns the summary, or None if the run was stopped before the end. Any
+    exception marks the video as failed.
+    """
+    global _live_frame
+    video_id = item.video_id
+    meta = item.meta
+    annotations = item.annotations
+    video_path = meta["path"]
 
-        _ws_send_sync(websocket, loop, "status", {"text": "Processing..."})
-        print("[Processing] Starting run_single_model()...")
+    output_dir = OUTPUT_DIR / video_id
+    os.makedirs(output_dir, exist_ok=True)
 
-        def on_checkpoint(frame_num, total_frames):
-            print(f"[Processing] Checkpoint saved at frame {frame_num}/{total_frames}")
-            _ws_send_sync(websocket, loop, "quicksaved", {
-                "frame": frame_num,
-                "total": total_frames,
-            })
+    # A stopped run carries on from its checkpoint. Anything else starts from
+    # the beginning: the detections written after the last checkpoint of a run
+    # that failed would otherwise be in the file twice.
+    resume_frame = None
+    if run.resume:
+        checkpoint = load_checkpoint(str(output_dir))
+        if checkpoint:
+            resume_frame = checkpoint["frame_num"]
+    if not resume_frame:
+        delete_checkpoint(str(output_dir))
+        item.live_state.clear()
 
-        def on_pause(frame_num, total_frames):
-            print(f"[Processing] Paused at frame {frame_num}/{total_frames}")
-            _ws_send_sync(websocket, loop, "paused", {
-                "frame": frame_num,
-                "total": total_frames,
-            })
+    # Convert annotations to processor format (normalized -> pixel coords)
+    # Scale against the frames the model will actually see, read from
+    # the video itself rather than the size recorded at upload.
+    frame_w, frame_h = _decoded_frame_size(
+        video_path, meta.get("width", 1920), meta.get("height", 1080)
+    )
+    counting_lines, road_labels = _convert_annotations(
+        annotations, frame_w, frame_h,
+    )
+    run_line = (f"[Processing] video={video_path} frame={frame_w}x{frame_h}, "
+                f"normalized={[a.get('normalized', False) for a in annotations]}, "
+                f"annotations={json.dumps(annotations)}, "
+                f"lines={counting_lines}, labels={road_labels}, "
+                f"resume_frame={resume_frame}")
+    print(run_line)
+    try:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        with open(DEBUG_DIR / "processing.log", "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + run_line + "\n")
+    except Exception:
+        pass
 
-        def on_resume(frame_num, total_frames):
-            print(f"[Processing] Resumed at frame {frame_num}/{total_frames}")
-            _ws_send_sync(websocket, loop, "resumed", {
-                "frame": frame_num,
-                "total": total_frames,
-            })
+    def on_status(text):
+        run.on_status(text)
+        broadcaster.send("status", {"video_id": video_id, "text": text})
+
+    def on_progress(frame_num, total_frames):
+        if frame_num % 10 != 0 and frame_num != total_frames:
+            return
+        progress = run.on_progress(frame_num, total_frames)
+        broadcaster.send("progress", {"video_id": video_id, **progress})
+
+    def on_frame(annotated_frame, frame_num, total_frames):
+        global _live_frame
+        _live_frame = (video_id, annotated_frame)
+        if broadcaster.has_viewers:
+            broadcaster.send("frame", _encode_live_frame(video_id, annotated_frame))
+
+    def on_checkpoint(frame_num, total_frames):
+        broadcaster.send("quicksaved", {"frame": frame_num, "total": total_frames})
+
+    try:
+        # Imported here so that starting the app does not pull in the model
+        # libraries.
+        from core.processor import run_single_model
+
+        on_status("Loading model...")
+        with _model_lock:
+            model = _get_model()
+        on_status("Processing...")
 
         single_result = run_single_model(
             model, video_path, str(output_dir),
             progress_callback=on_progress,
             status_callback=on_status,
             frame_callback=on_frame,
-            stop_event=stop_event,
+            stop_event=run.stop_event,
             counting_lines=counting_lines if counting_lines else None,
             road_labels=road_labels if road_labels else None,
             checkpoint_callback=on_checkpoint,
             resume_frame=resume_frame,
-            pause_event=session.pause_event,
-            resume_event=session.resume_event,
-            pause_callback=on_pause,
-            resume_callback=on_resume,
+            pause_event=run.pause_event,
+            resume_event=run.resume_event,
+            pause_callback=run.on_paused,
+            resume_callback=run.on_resumed,
+            live_state=item.live_state,
         )
-
-        if stop_event.is_set():
-            print("[Processing] Cancelled by user")
-            _ws_send_sync(websocket, loop, "status", {"text": "Cancelled"})
-            return
-
-        # Wrap into the multi-model envelope the results page expects
-        cap2 = cv2.VideoCapture(video_path)
-        result = {
-            "video": video_path,
-            "video_name": os.path.splitext(os.path.basename(video_path))[0],
-            "resolution": f"{int(cap2.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap2.get(cv2.CAP_PROP_FRAME_HEIGHT))}",
-            "fps": cap2.get(cv2.CAP_PROP_FPS) or 30.0,
-            "total_frames": int(cap2.get(cv2.CAP_PROP_FRAME_COUNT)),
-            "models": {model.name: single_result},
-        }
-        cap2.release()
-
-        # Write files the results page needs for downloads
-        _write_native_summary(
-            os.path.join(str(output_dir), "vehicle_summary.csv"),
-            result["models"],
-        )
-        _write_canonical_summary(
-            os.path.join(str(output_dir), "canonical_summary.csv"),
-            result["models"],
-        )
-        # Write summary.json (excluding internal keys)
-        summary_for_disk = {
-            k: v for k, v in result.items() if not k.startswith("_")
-        }
-        with open(os.path.join(str(output_dir), "summary.json"), "w") as sf:
-            json.dump(summary_for_disk, sf, indent=2)
-
-        print(f"[Processing] Complete. Crossings: {single_result.get('total_crossings', 0)}")
-        # Send result summary
-        _ws_send_sync(websocket, loop, "result", result)
-        _ws_send_sync(websocket, loop, "status", {"text": "Complete!"})
-
-    except Exception as e:
-        print(f"[Processing] ERROR: {e}")
-        import traceback
-        traceback.print_exc()
-        _ws_send_sync(websocket, loop, "error", {"message": str(e)})
     finally:
-        if frame_sender is not None:
-            frame_sender.close()
-        # Only clear the entry if it is still this session. A reconnect
-        # replaces it with a new one, and clearing that would leave the
-        # live run untracked.
-        if active_sessions.get(video_id) is session:
-            active_sessions.pop(video_id, None)
+        _live_frame = None
+
+    # Ask the result, not the stop button: a stop that arrives as the last
+    # frame is counted has a finished run in its hands, not a partial one.
+    if single_result["partial"]:
+        print(f"[Processing] {video_id} stopped by the user")
+        return None
+
+    return _publish_results(item, model.name, single_result, road_labels, output_dir)
+
+
+def _publish_results(item: QueueItem, model_name: str, single_result: dict,
+                     road_labels: list, output_dir: Path) -> dict:
+    """Save a finished run where the user will find it, and return its summary."""
+    import datetime
+    video_path = item.meta["path"]
+    finished_at = datetime.datetime.now()
+    cap = cv2.VideoCapture(video_path)
+    video_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    video_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    # The upload is stored under its id, so the name the user knows the
+    # video by is the one recorded at upload.
+    source_filename = item.meta.get("filename") or os.path.basename(video_path)
+    # Wrap into the multi-model envelope the results page expects
+    result = {
+        "video_id": item.video_id,
+        "video": video_path,
+        "video_name": os.path.splitext(os.path.basename(source_filename))[0],
+        "source_filename": source_filename,
+        "processed_at": finished_at.isoformat(timespec="seconds"),
+        "resolution": f"{int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}",
+        "fps": video_fps,
+        "total_frames": video_frames,
+        "duration_seconds": round(video_frames / video_fps, 2) if video_fps > 0 else 0,
+        "counting_method": COUNTING_METHOD,
+        "app_version": get_latest_version(),
+        "models": {model_name: single_result},
+    }
+    cap.release()
+
+    # Aakar's categories and the message for WhatsApp travel with the
+    # results, so the page, the report and the message agree.
+    final_results.add_categories(result)
+    result["share_text"] = final_results.build_share_text(result)
+    processing_speed.add_run(result)
+
+    # Hand the run over: Final Results/<video> - <date time>/
+    folder = final_results.publish(
+        output_dir, result, road_labels, FINAL_RESULTS_DIR, finished_at
+    )
+    if folder is not None:
+        print(f"[Processing] Final results saved to {folder}")
+    else:
+        print(f"[Processing] The Excel report could not be written: {result['report_error']}. "
+              f"The CSV files are in {output_dir}")
+
+    print(f"[Processing] Complete. Crossings: {single_result.get('total_crossings', 0)}")
+    return result
+
+
+video_queue = VideoQueue(
+    _process_video,
+    on_change=lambda snapshot: broadcaster.send("queue", snapshot),
+    estimate=processing_speed.seconds_for,
+)
 
 
 def _decoded_frame_size(video_path: str, fallback_w: int, fallback_h: int) -> tuple:

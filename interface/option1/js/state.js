@@ -6,7 +6,6 @@ export const States = Object.freeze({
   DRAWING_LINE: 'drawing_line',
   PREVIEW: 'preview',
   EDITING: 'editing',
-  COMPLETE: 'complete',
 });
 
 const Instructions = {
@@ -32,15 +31,11 @@ const Instructions = {
   },
   [States.PREVIEW]: {
     icon: 'eye',
-    text: 'This is the processing view: the frame and counting lines are drawn by the same code processing uses, so what you see here is exactly what will be counted. Press play to step through the video. Use "Make Changes" to edit, or "Start Processing" when ready.',
+    text: 'This is the processing view: the frame and counting lines are drawn by the same code processing uses, so what you see here is exactly what will be counted. Press play to step through the video. Use "Make Changes" to edit, or save when it looks right.',
   },
   [States.EDITING]: {
     icon: 'eraser',
     text: 'Hover over a vertex or counting line to highlight it in red, then click to remove it. Adjust the polygon shape or counting line as needed. Press Escape to return to preview.',
-  },
-  [States.COMPLETE]: {
-    icon: 'check',
-    text: 'All annotations have been saved. The vehicle counting process will begin.',
   },
 };
 
@@ -114,6 +109,22 @@ export class AppState {
     this._activeRoadIndex = this._roads.length - 1;
     this._emit('roadAdded', { road, index: this._activeRoadIndex });
     return road;
+  }
+
+  /** Put back roads that were drawn and saved earlier. */
+  restore(roads) {
+    this._roads = roads.map((road, i) => ({
+      ...road,
+      id: i,
+      isClosed: true,
+      color: ROAD_COLORS[i % ROAD_COLORS.length],
+    }));
+    const unfinished = this._roads.findIndex(r => !r.line);
+    this._activeRoadIndex = unfinished >= 0 ? unfinished : this._roads.length - 1;
+  }
+
+  setActiveRoad(index) {
+    this._activeRoadIndex = index;
   }
 
   getActiveRoad() {

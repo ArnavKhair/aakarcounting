@@ -1,0 +1,175 @@
+.setup {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.setup__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.setup__title {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.setup__summary {
+  color: var(--color-text-secondary);
+}
+
+.setup__estimate {
+  font-weight: var(--font-weight-semibold);
+}
+
+.setup__actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.setup__body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-6);
+  overflow-y: auto;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--space-5);
+  list-style: none;
+}
+
+/* One video */
+.card {
+  overflow: hidden;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.card__frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--canvas-bg);
+}
+
+.card__frame:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: -3px;
+}
+
+/* Exactly the shape of the video (app.js sets aspect-ratio), so the drawing on
+   top of it lines up. Fills the height, or the width for a very wide video. */
+.card__picture {
+  position: relative;
+  display: block;
+  height: 100%;
+}
+
+.card__picture.wide {
+  width: 100%;
+  height: auto;
+}
+
+.card__picture img {
+  width: 100%;
+  height: 100%;
+}
+
+.card__picture svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.card__road-label {
+  position: absolute;
+  max-width: 60%;
+  padding: 1px 6px;
+  overflow: hidden;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  transform: translate(-50%, -50%);
+}
+
+.card__prompt {
+  position: absolute;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-inverse);
+  background: var(--color-primary);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.card__frame:hover .card__prompt {
+  background: var(--color-primary-hover);
+}
+
+/* A finished drawing should be seen, so its prompt waits for the pointer. */
+.card.ready .card__prompt {
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+
+.card.ready .card__frame:hover .card__prompt,
+.card.ready .card__frame:focus-visible .card__prompt {
+  opacity: 1;
+}
+
+.card__info {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 0 var(--space-2);
+  padding: var(--space-3);
+}
+
+.card__number {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+}
+
+.card__name {
+  overflow: hidden;
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card__moves {
+  display: flex;
+}
+
+.card__moves .earlier svg,
+.card__moves .later svg {
+  transform: rotate(-90deg);
+}
+
+.card__status {
+  grid-column: 2 / -1;
+  font-size: var(--font-size-sm);
+  color: #b45309;
+}
+
+.card.ready .card__status {
+  color: var(--color-accent-hover);
+}

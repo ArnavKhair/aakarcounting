@@ -19,6 +19,11 @@
     <div class="content">
       <aside class="sidebar">
         <div class="sidebar__section">
+          <div class="sidebar__section-label">Now processing</div>
+          <div class="sidebar__video-name" id="video-name">-</div>
+        </div>
+
+        <div class="sidebar__section">
           <div class="sidebar__section-label">Status</div>
           <div class="sidebar__status" id="status-text">Starting...</div>
         </div>
@@ -40,7 +45,8 @@
             <div class="progress-bar__text" id="progress-text">0%</div>
           </div>
           <div class="sidebar__eta" id="eta-text"></div>
-          <div class="sidebar__frames" id="frames-text">0 / 0 frames</div>
+          <div class="sidebar__eta" id="done-by-text"></div>
+          <div class="sidebar__frames" id="frames-text"></div>
           <div class="sidebar__fps" id="fps-text"></div>
         </div>
 
@@ -53,16 +59,19 @@
             <span id="btn-pause-label">Pause Processing</span>
           </button>
           <button class="btn btn--danger btn--sm" id="btn-stop">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"/>
-              <line x1="8" y1="12" x2="16" y2="12"/>
-            </svg>
-            Stop Processing
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            Stop This Video
           </button>
+          <button class="btn btn--danger btn--sm" id="btn-stop-all">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            Stop the Queue
+          </button>
+          <button class="btn btn--primary btn--sm" id="btn-start" hidden>Start the Queue</button>
         </div>
 
         <div class="sidebar__section sidebar__preview-note">
           Preview only — not actual processing speed
+          <div id="sound-hint" hidden>Click anywhere on this page to hear a chime when a video is done</div>
         </div>
       </aside>
 
@@ -73,14 +82,44 @@
             <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="5 3 19 12 5 21 5 3"/>
             </svg>
-            <span>Waiting for frames...</span>
+            <span id="placeholder-text">Waiting for frames...</span>
           </div>
         </div>
       </main>
+
+      <aside class="queue" aria-label="Queue">
+        <div class="queue__header">
+          <h1 class="queue__title">Queue</h1>
+          <a class="btn btn--secondary btn--sm" href="../file-input/">Add Videos</a>
+        </div>
+        <p class="queue__done-by" id="queue-done-by" hidden></p>
+        <a class="queue__drafts" id="drafts-link" href="../queue-setup/" hidden></a>
+        <div class="queue__scroll">
+          <section id="section-current" hidden>
+            <h2 class="queue__section-title">Now processing</h2>
+            <ol class="queue__list" id="list-current"></ol>
+          </section>
+          <section id="section-waiting" hidden>
+            <h2 class="queue__section-title">Up next <span class="queue__hint" id="drag-hint">Drag to reorder</span></h2>
+            <ol class="queue__list" id="list-waiting"></ol>
+          </section>
+          <section id="section-finished" hidden>
+            <h2 class="queue__section-title">Finished</h2>
+            <ol class="queue__list" id="list-finished"></ol>
+          </section>
+          <p class="queue__empty" id="queue-empty" hidden>The queue is empty.</p>
+        </div>
+        <div class="queue__footer" id="queue-footer" hidden>
+          <a class="btn btn--primary" href="/api/download" title="One ZIP file with a folder for each finished video">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="download-label"></span>
+          </a>
+        </div>
+      </aside>
     </div>
   </div>
 
-  <div class="error-banner" id="error-banner"></div>
+  <div class="error-banner" id="error-banner" role="alert"></div>
 
   <script type="module" src="js/app.js"></script>
 </body>

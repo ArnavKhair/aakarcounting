@@ -2,18 +2,12 @@ import { AppState, States } from './state.js';
 import { AnnotationOverlay } from './canvas.js';
 import { PenTool } from './pen-tool.js';
 import { LineTool } from './line-tool.js';
+import { queueApi, firstFrameUrl, withStatus, formatLength } from '/shared/js/queue-api.js';
+import { watchForChime } from '/shared/js/chime.js';
 import { centroid, distance, pointNearLineSegment } from './utils.js';
 
 const VERTEX_THRESHOLD = 15;
 const LINE_THRESHOLD = 10;
-
-function getUrlParams() {
-  const params = new URLSearchParams(window.location.search);
-  return {
-    videoId: params.get('video_id'),
-    filename: params.get('filename'),
-  };
-}
 
 class App {
   constructor() {
@@ -28,104 +22,104 @@ class App {
   }
 
   async init() {
-    const { videoId, filename } = getUrlParams();
-    this._videoId = videoId;
-
-    if (!videoId) {
-      this._showError('No video selected. Redirecting...');
-      setTimeout(() => { window.location.href = '../file-input/'; }, 2000);
+    this._videoId = new URLSearchParams(window.location.search).get('video_id');
+    const queue = await queueApi.get();
+    this._drafts = withStatus(queue, 'draft');
+    this._item = this._drafts.find(d => d.video_id === this._videoId);
+    if (!this._item) {
+      // Removed, or already in the queue. The setup page shows what is left.
+      window.location.replace('../queue-setup/');
       return;
     }
 
+    document.getElementById('video-name').textContent = this._item.filename;
+    document.getElementById('video-position').textContent = [
+      `Video ${this._drafts.indexOf(this._item) + 1} of ${this._drafts.length}`,
+      formatLength(this._item.duration),
+    ].filter(Boolean).join(' · ');
+    document.getElementById('btn-save').textContent =
+      this._nextUndrawn() ? 'Save and Draw Next Video' : 'Save and Review All';
+
     this._video = document.getElementById('video-player');
     const canvas = document.getElementById('annotation-canvas');
+    const firstFrame = new Image();
+    firstFrame.src = firstFrameUrl(this._videoId);
+    await firstFrame.decode();
 
-    try {
-      await this._loadVideo(this._video, videoId);
-    } catch (err) {
-      this._showError('Video failed to load: ' + err.message);
-      console.error('Video load error:', err);
-    }
-
-    this._setupPlayPause();
-    this.overlay = new AnnotationOverlay(canvas, this._video);
+    this.overlay = new AnnotationOverlay(canvas, this._video, firstFrame);
     this.penTool = new PenTool(this.state, this.overlay);
     this.lineTool = new LineTool(this.state, this.overlay);
 
+    this._setupPlayPause();
     this._bindEvents();
     this._bindStateListeners();
     this._updateUI();
+    this._restoreRoads();
     this._startRenderLoop();
-  }
 
-  _loadVideo(video, videoId) {
-    return new Promise((resolve, reject) => {
-      let attempts = 0;
-      const MAX_ATTEMPTS = 120;
-
-      const tryLoad = () => {
-        const timeout = setTimeout(() => {
-          video.oncanplay = null;
-          video.onerror = null;
-          // A long video may still be having its preview made. Wait for it
-          // and try again rather than giving up on the upload.
-          if (attempts < MAX_ATTEMPTS) {
-            attempts++;
-            this._waitForPreview(videoId).then(tryLoad).catch(reject);
-          } else {
-            reject(new Error('Load timed out'));
-          }
-        }, 30000);
-
-        video.oncanplay = () => {
-          clearTimeout(timeout);
-          resolve();
-        };
-
-        video.onerror = () => {
-          clearTimeout(timeout);
-          if (attempts < MAX_ATTEMPTS) {
-            attempts++;
-            this._waitForPreview(videoId).then(tryLoad).catch(reject);
-          } else {
-            const err = video.error;
-            reject(new Error(`Media error ${err?.code}: ${err?.message || 'unknown'}`));
-          }
-        };
-
-        video.src = `/api/video/${videoId}`;
-        video.load();
-      };
-
-      tryLoad();
+    // Drawing does not wait for this: it starts on the first frame.
+    this._loadVideo().catch((err) => {
+      console.error('Video load error:', err);
+      this._setPlayable(false, 'Playback is not available for this video');
     });
   }
 
-  async _waitForPreview(videoId) {
-    try {
-      const resp = await fetch(`/api/video/${videoId}/status`);
-      if (!resp.ok) return;
-      const data = await resp.json();
-      if (data.preview_ready) {
-        await new Promise(r => setTimeout(r, 200));
-        return;
-      }
-      // Still being made. Say so, then look again shortly.
-      this._showError('Preparing the video for preview...');
-      await new Promise(r => setTimeout(r, 2000));
-    } catch (e) {
+  /** The next video that still needs drawing, going round from this one. */
+  _nextUndrawn() {
+    const here = this._drafts.indexOf(this._item);
+    return [...this._drafts.slice(here + 1), ...this._drafts.slice(0, here)]
+      .find(d => d.problem);
+  }
+
+  /** Show what was saved for this video before. */
+  _restoreRoads() {
+    if (this._item.annotations.length === 0) {
+      this.state.transition(States.IDLE);   // picks up the pen
+      return;
+    }
+    const denorm = (p) => this.overlay.fromNormalized(p);
+    this.state.restore(this._item.annotations.map(road => ({
+      label: road.label,
+      polygon: road.polygon.map(denorm),
+      line: road.line ? { start: denorm(road.line.start), end: denorm(road.line.end) } : null,
+    })));
+    this.state.transition(this._item.problem ? States.POLYGON_COMPLETE : States.PREVIEW);
+  }
+
+  /** Load the video for playback, once the server has a copy the browser can
+   *  play. Making one of an hour of CCTV takes a while. */
+  async _loadVideo() {
+    this._setPlayable(false, 'Preparing the video for playback...');
+    for (;;) {
+      const resp = await fetch(`/api/video/${this._videoId}/status`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const status = await resp.json();
+      if (status.preview_failed) throw new Error('The preview could not be made');
+      if (status.preview_ready) break;
       await new Promise(r => setTimeout(r, 2000));
     }
+    await new Promise((resolve, reject) => {
+      this._video.oncanplay = resolve;
+      this._video.onerror = () => reject(new Error(this._video.error?.message || 'Could not play the video'));
+      this._video.src = `/api/video/${this._videoId}`;
+    });
+    this._setPlayable(true, 'Play / Pause (Space)');
+  }
+
+  _setPlayable(playable, title) {
+    const btn = document.getElementById('btn-play-pause');
+    btn.disabled = !playable;
+    btn.title = title;
+    btn.querySelector('span').textContent = playable ? 'Play / Pause' : title;
   }
 
   _setupPlayPause() {
     const btn = document.getElementById('btn-play-pause');
+    const icon = btn.querySelector('svg');
     const updateIcon = () => {
-      if (this._video.paused) {
-        btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
-      } else {
-        btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
-      }
+      icon.innerHTML = this._video.paused
+        ? '<polygon points="5 3 19 12 5 21 5 3"/>'
+        : '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
     };
 
     btn.addEventListener('click', () => {
@@ -210,7 +204,7 @@ class App {
       .map(r => ({
         polygon: r.polygon.map(norm),
         line: r.line ? { start: norm(r.line.start), end: norm(r.line.end) } : null,
-        label: r.label,
+        label: r.label || 'Unnamed Road',
         normalized: true,
       }));
   }
@@ -346,15 +340,31 @@ class App {
     }
   }
 
-  _startProcessing() {
+  /** Save and go on to the next video that needs drawing, or to the grid. */
+  async _save() {
     const annotations = this._collectAnnotations();
     if (annotations.length === 0) {
-      this._showError('No annotations to process. Draw at least one road with a counting line.');
+      this._showError('Draw at least one road with a counting line first.');
       return;
     }
+    const unfinished = this.state.roads.findIndex(r => r.isClosed && !r.line);
+    if (unfinished >= 0) {
+      this._showError(`"${this.state.roads[unfinished].label}" still needs a counting line.`);
+      this.state.setActiveRoad(unfinished);
+      this.state.transition(States.POLYGON_COMPLETE);
+      return;
+    }
+    const next = this._nextUndrawn();
+    await this._saveAndGo(next ? `?video_id=${next.video_id}` : '../queue-setup/', annotations);
+  }
 
-    sessionStorage.setItem('annotations', JSON.stringify(annotations));
-    window.location.href = `../processing/?video_id=${this._videoId}`;
+  async _saveAndGo(url, annotations = this._collectAnnotations()) {
+    try {
+      await queueApi.saveAnnotations(this._videoId, annotations);
+      window.location.href = url;
+    } catch (err) {
+      this._showError(err.message);
+    }
   }
 
   _bindEvents() {
@@ -477,16 +487,15 @@ class App {
       this.state.transition(States.PREVIEW);
     });
 
-    document.getElementById('btn-start-processing').addEventListener('click', () => {
-      this._startProcessing();
+    document.getElementById('btn-save').addEventListener('click', () => this._save());
+
+    // Leaving part way keeps the roads finished so far.
+    document.getElementById('btn-back').addEventListener('click', () => {
+      this._saveAndGo('../queue-setup/');
     });
 
     document.getElementById('btn-make-changes').addEventListener('click', () => {
       this.state.transition(States.EDITING);
-    });
-
-    document.getElementById('btn-start-processing-final').addEventListener('click', () => {
-      this._startProcessing();
     });
   }
 
@@ -578,9 +587,6 @@ class App {
     const showNextCTAs = (s === States.POLYGON_COMPLETE && hasLine) || s === States.EDITING;
     markMoreBtn.style.display = showNextCTAs ? '' : 'none';
     previewBtn.style.display = showNextCTAs ? '' : 'none';
-
-    const completeScreen = document.getElementById('complete-screen');
-    completeScreen.classList.toggle('visible', s === States.COMPLETE);
   }
 
   _getIcon(name) {
@@ -619,3 +625,5 @@ document.addEventListener('DOMContentLoaded', () => {
     el.classList.add('visible');
   });
 });
+
+watchForChime();

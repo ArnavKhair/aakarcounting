@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vehicle Counting AI — Queue Setup</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="../shared/css/variables.css">
+  <link rel="stylesheet" href="../shared/css/base.css">
+  <link rel="stylesheet" href="../shared/css/components.css">
+  <link rel="stylesheet" href="css/queue-setup.css">
+</head>
+<body>
+  <div class="setup">
+    <header class="setup__header">
+      <div>
+        <h1 class="setup__title">Road areas and counting lines</h1>
+        <p class="setup__summary" id="summary">Loading...</p>
+        <p class="setup__estimate" id="estimate" aria-live="polite" hidden></p>
+      </div>
+      <div class="setup__actions">
+        <a class="btn btn--secondary btn--lg" href="../file-input/">Add More Videos</a>
+        <button class="btn btn--primary btn--lg" id="btn-start" disabled>Start Processing</button>
+      </div>
+    </header>
+
+    <main class="setup__body">
+      <ol class="grid" id="grid"></ol>
+    </main>
+  </div>
+
+  <div class="error-banner" id="error-banner" role="alert"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

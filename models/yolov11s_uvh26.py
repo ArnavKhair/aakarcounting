@@ -9,11 +9,12 @@ from models._ultralytics import UltralyticsModel
 DISPLAY_NAME = "YOLOv11-S (UVH-26)"
 
 
-def create():
+def create(**options):
     return UltralyticsModel(
         repo_id="iisc-aim/UVH-26",
         filename="weights/YOLOv11-S/UVH-26-MV-YOLOv11-S.pt",
         model_name=DISPLAY_NAME,
         local_name="yolov11s_uvh26.pt",
         declared_classes=[],
+        **options,
     )

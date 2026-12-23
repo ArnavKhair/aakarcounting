@@ -23,6 +23,7 @@
 
 .workspace {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -53,6 +54,11 @@
   color: var(--color-text);
 }
 
+.sidebar__video-name {
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
 .sidebar__model {
   display: flex;
   align-items: center;
@@ -74,24 +80,8 @@
   margin-bottom: var(--space-2);
 }
 
-.progress-bar {
-  width: 100%;
-  height: 6px;
-  background: var(--color-border-light);
-  border-radius: var(--radius-full);
-  overflow: hidden;
-  margin-bottom: var(--space-1);
-}
-
-.progress-bar__fill {
-  width: 0%;
-  height: 100%;
-  background: var(--color-primary);
-  border-radius: var(--radius-full);
-  transition: width var(--transition-normal);
-}
-
 .progress-bar__text {
+  margin-top: var(--space-1);
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
   color: var(--color-text);
@@ -133,7 +123,7 @@
 .quicksaved-toast {
   position: fixed;
   bottom: 24px;
-  right: 24px;
+  right: calc(320px + 24px);   /* clear of the queue panel */
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -195,4 +185,150 @@
 
 .frame-placeholder.hidden {
   display: none;
+}
+
+/* ── Queue panel ──────────────────────────────────────────────────── */
+.queue {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 320px;
+  background: var(--color-surface);
+  border-left: 1px solid var(--color-border);
+}
+
+.queue__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+.queue__title {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.queue__done-by {
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+.queue__drafts {
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-size-sm);
+  color: #92400e;
+  background: var(--color-warning-light);
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+.queue__drafts:hover {
+  text-decoration: underline;
+}
+
+.queue__scroll {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-height: 0;
+  padding: var(--space-4);
+  overflow-y: auto;
+}
+
+.queue__footer {
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border-light);
+}
+
+.queue__footer .btn {
+  width: 100%;
+}
+
+.queue__section-title {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.queue__hint {
+  font-weight: var(--font-weight-normal);
+  color: var(--color-text-secondary);
+}
+
+.queue__empty {
+  color: var(--color-text-secondary);
+}
+
+.queue__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  list-style: none;
+}
+
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.queue-row.processing {
+  background: var(--color-primary-light);
+  border-color: var(--color-primary);
+}
+
+.queue-row__grip {
+  display: flex;
+  color: var(--color-text-muted);
+}
+
+.queue-row__thumb {
+  flex-shrink: 0;
+  width: 48px;
+  height: 27px;
+  object-fit: cover;
+  background: var(--color-border-light);
+  border-radius: var(--radius-sm);
+}
+
+.queue-row__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.queue-row__name {
+  overflow: hidden;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-row__detail {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.queue-row.failed .queue-row__detail {
+  color: var(--color-danger);
+}
+
+.queue-row__moves {
+  display: flex;
+  flex-direction: column;
+}
+
+.queue-row__moves .icon-btn {
+  height: 16px;
 }

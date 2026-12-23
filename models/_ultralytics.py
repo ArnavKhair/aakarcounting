@@ -12,12 +12,15 @@ from ultralytics import YOLO
 from core import config
 from core.base import BaseModel, Detection
 from core.paths import WEIGHTS_DIR, ensure_weights_dir
+from models._device import pick_device
 
 
 class UltralyticsModel(BaseModel):
     def __init__(self, repo_id: str, filename: str, model_name: str,
                  local_name: str, declared_classes: list[str] | None = None,
-                 conf: float = config.DEFAULT_CONFIDENCE):
+                 conf: float = config.DEFAULT_CONFIDENCE,
+                 one_box_per_vehicle: bool = True, device: str | None = None,
+                 input_size: int | None = None):
         self._repo_id = repo_id
         self._filename = filename
         self._model_name = model_name
@@ -26,6 +29,9 @@ class UltralyticsModel(BaseModel):
         # loaded; replaced with the checkpoint's real names at load().
         self._native_classes = list(declared_classes or [])
         self._conf = conf
+        self._one_box_per_vehicle = one_box_per_vehicle
+        self._device = device
+        self._input_size = input_size  # None: config decides
         self._model = None
 
     @property
@@ -35,6 +41,10 @@ class UltralyticsModel(BaseModel):
     @property
     def native_classes(self) -> list[str]:
         return self._native_classes
+
+    @property
+    def device(self) -> str:
+        return self._device or "cpu"
 
     @property
     def weights_path(self) -> str:
@@ -68,6 +78,7 @@ class UltralyticsModel(BaseModel):
             self._download()
 
         self._model = YOLO(self.weights_path)
+        self._device = self._device or pick_device()
         # The checkpoint is the authority on class names -- the declared list
         # is only a placeholder for the UI.
         self._native_classes = list(self._model.names.values())
@@ -83,7 +94,10 @@ class UltralyticsModel(BaseModel):
         results = self._model.predict(
             source=frame,
             conf=self._conf,
-            imgsz=config.resolve_imgsz(frame),
+            imgsz=self._input_size or config.resolve_imgsz(frame),
+            iou=config.MAX_BOX_OVERLAP,
+            agnostic_nms=self._one_box_per_vehicle,
+            device=self._device,
             verbose=False,
         )
 

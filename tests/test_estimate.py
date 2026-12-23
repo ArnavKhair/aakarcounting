@@ -1,0 +1,71 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from core.estimate import ProcessingSpeed
+
+
+def run(resolution="1000x1000", frames=1000, seconds=200.0, **extra):
+    return {"resolution": resolution,
+            "models": {"m": {"total_frames": frames, "elapsed_seconds": seconds, **extra}}}
+
+
+VIDEO = {"frames": 500, "width": 1000, "height": 1000}
+
+
+class ProcessingSpeedTest(unittest.TestCase):
+    def setUp(self):
+        self.speed = ProcessingSpeed()
+        self.speed.use("m", "cpu")
+
+    def test_nothing_to_go_by(self):
+        self.assertFalse(self.speed.known)
+        self.assertIsNone(self.speed.seconds_for(VIDEO))
+
+    def test_time_grows_with_length_and_picture_size(self):
+        self.speed.add_run(run())
+        self.assertEqual(self.speed.seconds_for(VIDEO), 100)
+        self.assertEqual(self.speed.seconds_for({**VIDEO, "frames": 1000}), 200)
+        self.assertEqual(self.speed.seconds_for({**VIDEO, "width": 2000}), 200)
+
+    def test_one_odd_run_does_not_move_the_estimate(self):
+        for seconds in (200, 210, 190, 90000):
+            self.speed.add_run(run(seconds=seconds))
+        self.assertAlmostEqual(self.speed.seconds_for(VIDEO), 102.5)
+
+    def test_a_real_run_replaces_the_speed_test(self):
+        self.speed.set_measured(0.5, 1000, 1000)
+        self.assertEqual(self.speed.seconds_for(VIDEO), 250)
+        self.speed.add_run(run())
+        self.assertEqual(self.speed.seconds_for(VIDEO), 100)
+
+    def test_every_model_and_device_has_its_own_speed(self):
+        self.speed.add_run(run())
+        self.speed.add_run(run(seconds=20, device="mps"))
+        self.assertEqual(self.speed.seconds_for(VIDEO), 100)
+        self.speed.use("m", "mps")
+        self.assertEqual(self.speed.seconds_for(VIDEO), 10)
+        self.speed.use("another model", "mps")
+        self.assertFalse(self.speed.known)
+        self.assertIsNone(self.speed.seconds_for(VIDEO))
+
+    def test_unusable_runs_and_videos_are_ignored(self):
+        for summary in ({}, run(resolution="?"), run(seconds=1), run(frames=0),
+                        {"resolution": "10x10", "models": {}}):
+            self.speed.add_run(summary)
+        self.assertFalse(self.speed.known)
+        self.speed.add_run(run())
+        self.assertIsNone(self.speed.seconds_for({**VIDEO, "frames": 0}))
+
+    def test_learns_from_saved_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (("a", json.dumps(run())), ("b", "not json"), ("c", "[]")):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "summary.json").write_text(text)
+            self.speed.load(tmp)
+        self.assertEqual(self.speed.seconds_for(VIDEO), 100)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,47 +1,42 @@
-const btnSelect = document.getElementById('btn-select');
+import {
+  queueApi, firstFrameUrl, withStatus, isActive, plural, formatLength, formatEstimate, el, icons,
+} from '/shared/js/queue-api.js';
+import { watchForChime } from '/shared/js/chime.js';
+
+const EXTENSIONS = ['.mp4', '.avi', '.mov', '.mkv', '.webm'];
+const LARGE_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+
 const fileInput = document.getElementById('file-input');
-const uploadInfo = document.getElementById('upload-info');
-const infoFilename = document.getElementById('info-filename');
-const infoMeta = document.getElementById('info-meta');
-const infoEstimate = document.getElementById('info-estimate');
-const uploadWarning = document.getElementById('upload-warning');
-const warningText = document.getElementById('warning-text');
+const dropZone = document.getElementById('drop-zone');
+const dropZoneTitle = document.getElementById('drop-zone-title');
+const uploadQueue = document.getElementById('upload-queue');
+const heading = document.getElementById('upload-queue-heading');
+const list = document.getElementById('upload-list');
 const btnContinue = document.getElementById('btn-continue');
-const uploadProgress = document.getElementById('upload-progress');
-const progressFill = document.getElementById('progress-fill');
-const progressText = document.getElementById('progress-text');
+const queueLink = document.getElementById('queue-link');
+const queueLinkText = document.getElementById('queue-link-text');
 const errorBanner = document.getElementById('error-banner');
-const resumeDialog = document.getElementById('resume-dialog');
-const resumeMessage = document.getElementById('resume-message');
-const btnResume = document.getElementById('btn-resume');
-const btnStartFresh = document.getElementById('btn-start-fresh');
-const versionEl = document.getElementById('version');
 
-const PROCESSING_FPS = 10;
-const RECOMMENDED_SIZE_BYTES = 2 * 1024 * 1024 * 1024;
-const LARGE_FILE_SIZE_BYTES = 2 * 1024 * 1024 * 1024;
-
-let selectedFile = null;
-let uploadedVideoId = null;
+// Videos already on the server, waiting to be set up.
+let drafts = [];
+// Files on their way there: { file, state: 'waiting' | 'uploading' | 'failed', percent, error, xhr }
+let uploads = [];
 
 function showError(msg) {
   errorBanner.textContent = msg;
   errorBanner.classList.add('visible');
-  setTimeout(() => errorBanner.classList.remove('visible'), 8000);
+  clearTimeout(showError.timer);
+  showError.timer = setTimeout(() => errorBanner.classList.remove('visible'), 8000);
 }
 
 async function loadVersion() {
   try {
-    const resp = await fetch('/api/version');
-    if (!resp.ok) return;
-    const data = await resp.json();
-    if (data.version) versionEl.textContent = data.version;
+    const { version } = await (await fetch('/api/version')).json();
+    if (version) document.getElementById('version').textContent = version;
   } catch (e) {
     console.warn('Failed to load version:', e);
   }
 }
-
-loadVersion();
 
 function formatSize(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -49,176 +44,194 @@ function formatSize(bytes) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function formatDuration(seconds) {
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+// ── Drawing the page ──
+
+function showQueue(queue) {
+  drafts = withStatus(queue, 'draft');
+  const waiting = withStatus(queue, 'waiting').length;
+  queueLink.hidden = !isActive(queue);
+  queueLinkText.textContent = queue.halted
+    ? `The queue is stopped, with ${plural(waiting, 'video')} waiting.`
+    : `A video is being processed, with ${waiting} waiting. New videos join the end of the queue.`;
+  render();
 }
 
-function estimateDuration(file) {
-  const bitrate = 5 * 1024 * 1024;
-  return file.size / bitrate;
+function draftRow(item) {
+  return el('li', { className: 'upload-row' }, [
+    el('span', { className: 'upload-row__number' }),
+    el('img', { className: 'upload-row__thumb', src: firstFrameUrl(item.video_id), alt: '' }),
+    el('div', { className: 'upload-row__body' }, [
+      el('div', { className: 'upload-row__name', text: item.filename, title: item.filename }),
+      el('div', {
+        className: 'upload-row__detail',
+        text: [
+          item.duration && `${formatLength(item.duration)} long`,
+          item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds)} to process`,
+        ].filter(Boolean).join(' · '),
+      }),
+    ]),
+    el('button', {
+      className: 'icon-btn', title: `Remove ${item.filename}`, html: icons.close,
+      onClick: () => queueApi.remove(item.video_id).then(showQueue, err => showError(err.message)),
+    }),
+  ]);
 }
 
-function formatEta(seconds) {
-  if (seconds < 60) return `~${Math.round(seconds)}s`;
-  if (seconds < 3600) return `~${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`;
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  return `~${h}h ${m}m`;
+function uploadDetail(upload) {
+  if (upload.state === 'failed') return upload.error;
+  const size = formatSize(upload.file.size);
+  const note = upload.file.size > LARGE_FILE_BYTES ? '. Large file: processing may take several hours.' : '';
+  if (upload.state === 'waiting') return `${size}, waiting to upload${note}`;
+  if (upload.percent < 100) return `Uploading ${Math.round(upload.percent)}% of ${size}${note}`;
+  return 'Reading the video...';
 }
 
-async function checkForCheckpoint(videoId) {
-  try {
-    const resp = await fetch(`/api/checkpoint/${videoId}`);
-    if (resp.ok) {
-      const data = await resp.json();
-      return data;
-    }
-  } catch (e) {
-    console.warn('Failed to check checkpoint:', e);
-  }
-  return { exists: false };
-}
-
-function navigateToAnnotation(videoId, filename, resumeFrame = null) {
-  const meta = JSON.parse(sessionStorage.getItem('video_meta') || '{}');
-  if (resumeFrame !== null) {
-    meta.resume_frame = resumeFrame;
-    sessionStorage.setItem('video_meta', JSON.stringify(meta));
-  }
-  window.location.href = `../option1/?video_id=${videoId}&filename=${encodeURIComponent(filename)}`;
-}
-
-btnSelect.addEventListener('click', () => {
-  fileInput.click();
-});
-
-fileInput.addEventListener('change', (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  selectedFile = file;
-
-  const estDuration = estimateDuration(file);
-  const estProcessingTime = estDuration / (30 / PROCESSING_FPS);
-
-  infoFilename.textContent = file.name;
-  infoMeta.textContent = `${formatSize(file.size)} — est. ${formatDuration(estDuration)} video`;
-  infoEstimate.textContent = `Est. processing time: ${formatEta(estProcessingTime)}`;
-  infoEstimate.style.display = '';
-
-  if (file.size > LARGE_FILE_SIZE_BYTES) {
-    warningText.textContent = 'Large file detected. Processing may take several hours. Results are auto-saved and will resume if interrupted.';
-    uploadWarning.style.display = '';
-  } else {
-    uploadWarning.style.display = 'none';
-  }
-
-  uploadInfo.style.display = '';
-  btnContinue.style.display = '';
-  btnSelect.style.display = 'none';
-});
-
-btnContinue.addEventListener('click', async () => {
-  if (!selectedFile) return;
-
-  btnContinue.style.display = 'none';
-  uploadProgress.style.display = '';
-  progressText.textContent = 'Uploading...';
-
-  const formData = new FormData();
-  formData.append('file', selectedFile);
-
-  try {
-    const result = await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-
-      xhr.upload.addEventListener('progress', (e) => {
-        if (e.lengthComputable) {
-          const pct = (e.loaded / e.total) * 100;
-          progressFill.style.width = pct + '%';
-          progressText.textContent = `Uploading... ${Math.round(pct)}%`;
-        }
-      });
-
-      xhr.upload.addEventListener('load', () => {
-        progressFill.style.width = '100%';
-        progressText.textContent = 'Preparing video for preview...';
-      });
-
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          resolve(JSON.parse(xhr.responseText));
-        } else {
-          let message = xhr.responseText || 'Upload failed';
-          try {
-            message = JSON.parse(xhr.responseText).detail || message;
-          } catch (e) {}
-          reject(new Error(message));
-        }
-      };
-      xhr.onerror = () => reject(new Error('Network error'));
-      xhr.open('POST', '/upload');
-      xhr.send(formData);
-    });
-
-    progressText.textContent = 'Upload complete!';
-    progressFill.style.width = '100%';
-
-    uploadedVideoId = result.video_id;
-    sessionStorage.setItem('video_id', result.video_id);
-    sessionStorage.setItem('video_meta', JSON.stringify(result));
-
-    // Check for existing checkpoint
-    const checkpoint = await checkForCheckpoint(result.video_id);
-    if (checkpoint.exists) {
-      const estFrame = checkpoint.frame_num.toLocaleString();
-      if (checkpoint.resumable === false && checkpoint.reason) {
-        // The checkpoint is there but it belongs to a different video or a
-        // different setup, so it cannot be picked up. Say so rather than
-        // offering a resume that would fail.
-        resumeMessage.textContent = `A previous run for this video was interrupted at frame ${estFrame}, but it cannot be resumed (${checkpoint.reason}).`;
-        btnResume.style.display = 'none';
-      } else {
-        resumeMessage.textContent = `A previous processing session was interrupted at frame ${estFrame}. Resume from where it left off?`;
-        btnResume.style.display = '';
-      }
-      resumeDialog.style.display = '';
-    } else {
-      setTimeout(() => {
-        navigateToAnnotation(result.video_id, result.filename);
-      }, 300);
-    }
-
-  } catch (err) {
-    showError('Upload failed: ' + err.message);
-    uploadProgress.style.display = 'none';
-    btnContinue.style.display = '';
-  }
-});
-
-btnResume.addEventListener('click', () => {
-  if (!uploadedVideoId) return;
-  const meta = JSON.parse(sessionStorage.getItem('video_meta') || '{}');
-  const filename = meta.filename || 'video.mp4';
-  // Fetch checkpoint to get frame number
-  checkForCheckpoint(uploadedVideoId).then((checkpoint) => {
-    navigateToAnnotation(uploadedVideoId, filename, checkpoint.frame_num);
+function uploadRow(upload) {
+  upload.detail = el('div', { className: 'upload-row__detail', text: uploadDetail(upload) });
+  upload.bar = el('div', { className: 'progress-bar__fill' });
+  upload.bar.style.width = `${upload.percent}%`;
+  upload.removeButton = el('button', {
+    className: 'icon-btn', title: `Remove ${upload.file.name}`, html: icons.close,
+    onClick: () => cancelUpload(upload),
   });
+  return el('li', { className: `upload-row ${upload.state}` }, [
+    el('span', { className: 'upload-row__number' }),
+    el('span', { className: 'upload-row__thumb' }),
+    el('div', { className: 'upload-row__body' }, [
+      el('div', { className: 'upload-row__name', text: upload.file.name, title: upload.file.name }),
+      upload.detail,
+      upload.state === 'uploading' && el('div', { className: 'progress-bar' }, [upload.bar]),
+    ]),
+    upload.removeButton,
+  ]);
+}
+
+function render() {
+  list.replaceChildren(...drafts.map(draftRow), ...uploads.map(uploadRow));
+  list.querySelectorAll('.upload-row__number').forEach((node, i) => { node.textContent = i + 1; });
+
+  const pending = uploads.filter(u => u.state !== 'failed').length;
+  const count = drafts.length + pending;
+  uploadQueue.hidden = list.children.length === 0;
+  heading.textContent = `${plural(count, 'video')} added`;
+  dropZone.classList.toggle('compact', list.children.length > 0);
+  dropZoneTitle.textContent = list.children.length > 0 ? 'Add more videos' : 'Add videos to the queue';
+
+  btnContinue.hidden = count === 0;
+  btnContinue.disabled = pending > 0;
+  btnContinue.textContent = pending > 0
+    ? `Uploading, ${pending} to go...`
+    : 'Next: Draw Road Areas and Counting Lines';
+}
+
+// ── Uploading ──
+
+function addFiles(files) {
+  const rejected = [];
+  for (const file of files) {
+    const known = EXTENSIONS.some(ext => file.name.toLowerCase().endsWith(ext));
+    if (known) uploads.push({ file, state: 'waiting', percent: 0 });
+    else rejected.push(file.name);
+  }
+  if (rejected.length) {
+    showError(`Not a supported video format: ${rejected.join(', ')}`);
+  }
+  render();
+  uploadNext();
+}
+
+// One at a time, so the videos join the queue in the order they were added.
+async function uploadNext() {
+  if (uploads.some(u => u.state === 'uploading')) return;
+  const upload = uploads.find(u => u.state === 'waiting');
+  if (!upload) return;
+
+  upload.state = 'uploading';
+  render();
+  try {
+    await send(upload);
+    uploads = uploads.filter(u => u !== upload);
+    showQueue(await queueApi.get());
+  } catch (err) {
+    if (uploads.includes(upload)) {
+      upload.state = 'failed';
+      upload.error = err.message;
+    }
+    render();
+  }
+  uploadNext();
+}
+
+function send(upload) {
+  return new Promise((resolve, reject) => {
+    const xhr = upload.xhr = new XMLHttpRequest();
+    xhr.upload.addEventListener('progress', (e) => {
+      if (!e.lengthComputable) return;
+      upload.percent = (e.loaded / e.total) * 100;
+      upload.bar.style.width = `${upload.percent}%`;
+      upload.detail.textContent = uploadDetail(upload);
+      // The server has the whole file now and adds it to the queue whatever
+      // happens here. It can be removed as soon as it appears there.
+      upload.removeButton.disabled = upload.percent >= 100;
+    });
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      let message = 'Upload failed';
+      try { message = JSON.parse(xhr.responseText).detail || message; } catch (e) { /* not JSON */ }
+      reject(new Error(message));
+    };
+    xhr.onerror = () => reject(new Error('Upload failed: could not reach the server'));
+    xhr.onabort = () => reject(new Error('Cancelled'));
+
+    const form = new FormData();
+    form.append('file', upload.file);
+    xhr.open('POST', '/upload');
+    xhr.send(form);
+  });
+}
+
+function cancelUpload(upload) {
+  uploads = uploads.filter(u => u !== upload);
+  if (upload.state === 'uploading') upload.xhr.abort();
+  render();
+}
+
+// ── Events ──
+
+dropZone.addEventListener('click', () => fileInput.click());
+
+fileInput.addEventListener('change', () => {
+  addFiles([...fileInput.files]);
+  fileInput.value = '';   // so the same file can be chosen again
 });
 
-btnStartFresh.addEventListener('click', async () => {
-  if (!uploadedVideoId) return;
-  // The checkpoint has to actually go, or the next run would pick it up and
-  // resume instead of starting over.
-  try {
-    await fetch(`/api/checkpoint/${uploadedVideoId}`, { method: 'DELETE' });
-  } catch (e) {
-    console.warn('Failed to clear the checkpoint:', e);
-  }
-  const meta = JSON.parse(sessionStorage.getItem('video_meta') || '{}');
-  const filename = meta.filename || 'video.mp4';
-  navigateToAnnotation(uploadedVideoId, filename);
+// The whole page takes a drop: a file that misses the box would otherwise
+// replace the page with the video.
+const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+document.addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dropZone.classList.add('over');
 });
+document.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) dropZone.classList.remove('over');
+});
+document.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dropZone.classList.remove('over');
+  addFiles([...e.dataTransfer.files]);
+});
+
+btnContinue.addEventListener('click', () => {
+  window.location.href = '../queue-setup/';
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (uploads.some(u => u.state !== 'failed')) e.preventDefault();
+});
+
+loadVersion();
+queueApi.get().then(showQueue, err => showError(err.message));
+
+watchForChime();

@@ -171,7 +171,8 @@ def fingerprint_mismatch(checkpoint: dict, fingerprint: dict,
 
 def _save_checkpoint(output_dir: str, frame_num: int, crossing_events: list,
                      counted_crossings: set, tracks: dict, total_detections: int,
-                     total_frames: int = 0, fingerprint: dict | None = None):
+                     total_frames: int = 0, fingerprint: dict | None = None,
+                     elapsed_seconds: float = 0.0):
     """Write processing state to disk for crash recovery.
 
     The write is atomic: state goes to a temp file, is flushed to the platter,
@@ -187,6 +188,7 @@ def _save_checkpoint(output_dir: str, frame_num: int, crossing_events: list,
         "checkpoint_version": CHECKPOINT_VERSION,
         "frame_num": frame_num,
         "total_frames": total_frames,
+        "elapsed_seconds": elapsed_seconds,
         "crossing_events": crossing_events,
         "counted_crossings": list(counted_crossings),
         "tracks": {
@@ -338,7 +340,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                      counting_lines=None, road_labels=None,
                      checkpoint_callback=None, resume_frame=None,
                      pause_event=None, resume_event=None,
-                     pause_callback=None, resume_callback=None) -> dict:
+                     pause_callback=None, resume_callback=None,
+                     live_state: dict | None = None) -> dict:
     """Run one model over the whole video, counting line crossings.
 
     counting_lines: optional list of ((sx, sy), (ex, ey)) pixel coordinate
@@ -352,6 +355,12 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     resume_event: set to let a paused run carry on.
     pause_callback: optional fn(frame_num, total_frames) called when the run pauses.
     resume_callback: optional fn(frame_num, total_frames) called when the run resumes.
+    live_state: optional dict the caller keeps between a stopped run and the
+        one that resumes it. The tracker cannot be written to a checkpoint, and
+        without it every vehicle in view at the stop comes back as a new one:
+        its track is split in two, and the half that crosses the line may be
+        too short or too uncertain to count. Passing the same dict to both runs
+        carries the tracker over, so the stop leaves no mark on the counts.
     """
     safe_name = _safe_filename(model.name)
     os.makedirs(output_dir, exist_ok=True)
@@ -406,6 +415,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     counted_crossings: set[tuple[int, int]] = set()  # (tracker_id, line_zone_index) — dedup
     total_detections = 0
     frame_num = 0
+    elapsed_before = 0.0   # time an earlier, stopped run already spent
 
     # Resume from checkpoint if provided
     if resume_frame is not None and resume_frame > 0:
@@ -422,9 +432,16 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
             tracks = defaultdict(TrackRecord, checkpoint["tracks"])
             total_detections = checkpoint["total_detections"]
             frame_num = checkpoint["frame_num"]
+            elapsed_before = checkpoint.get("elapsed_seconds", 0.0)
 
-            # Keep the new run's tracker ids clear of the restored ones.
-            _reserve_tracker_ids(tracker, max(tracks.keys(), default=0) + 1)
+            if live_state and live_state["frame_num"] == frame_num:
+                tracker = live_state["tracker"]
+                smoother = live_state["smoother"]
+                class_index = live_state["class_index"]
+                line_zones = live_state["line_zones"]
+            else:
+                # Keep the new run's tracker ids clear of the restored ones.
+                _reserve_tracker_ids(tracker, max(tracks.keys(), default=0) + 1)
 
             # Seeking a compressed video lands on the nearest keyframe, not on
             # the requested frame, so the decoder can end up somewhere else
@@ -444,7 +461,9 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
             if status_callback:
                 status_callback(f"[{model.name}] Resumed from frame {frame_num}")
 
-    start_time = time.time()
+    # Moved back by the time already spent, and forward by every pause, so that
+    # now - start_time is always the time spent processing.
+    start_time = time.time() - elapsed_before
     partial = False
 
     try:
@@ -453,7 +472,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 partial = True
                 _save_checkpoint(output_dir, frame_num, crossing_events,
                                counted_crossings, tracks, total_detections,
-                               total_frames=total_frames, fingerprint=fingerprint)
+                               total_frames=total_frames, fingerprint=fingerprint,
+                               elapsed_seconds=time.time() - start_time)
                 break
 
             if pause_event is not None and pause_event.is_set():
@@ -463,7 +483,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 # what a later resume from the upload screen would pick up.
                 _save_checkpoint(output_dir, frame_num, crossing_events,
                                counted_crossings, tracks, total_detections,
-                               total_frames=total_frames, fingerprint=fingerprint)
+                               total_frames=total_frames, fingerprint=fingerprint,
+                               elapsed_seconds=time.time() - start_time)
                 if checkpoint_callback:
                     checkpoint_callback(frame_num, total_frames)
                 if pause_callback:
@@ -471,11 +492,13 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 if status_callback:
                     status_callback(f"[{model.name}] Paused at frame {frame_num}")
 
+                paused_at = time.time()
                 while True:
                     if resume_event is not None and resume_event.wait(0.2):
                         break
                     if stop_event is not None and stop_event.is_set():
                         break
+                start_time += time.time() - paused_at
                 if resume_event is not None:
                     resume_event.clear()
                 if pause_event is not None:
@@ -612,7 +635,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
             if config.CHECKPOINT_INTERVAL > 0 and frame_num % config.CHECKPOINT_INTERVAL == 0:
                 _save_checkpoint(output_dir, frame_num, crossing_events,
                                counted_crossings, tracks, total_detections,
-                               total_frames=total_frames, fingerprint=fingerprint)
+                               total_frames=total_frames, fingerprint=fingerprint,
+                               elapsed_seconds=time.time() - start_time)
                 if checkpoint_callback:
                     checkpoint_callback(frame_num, total_frames)
                 # Push the detection log to disk alongside the checkpoint, so
@@ -633,6 +657,12 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     if not partial:
         delete_checkpoint(output_dir)
 
+    if live_state is not None:
+        live_state.clear()
+        if partial:
+            live_state.update(frame_num=frame_num, tracker=tracker, smoother=smoother,
+                              class_index=class_index, line_zones=line_zones)
+
     result = _summarise(model, tracks, crossing_events, frame_num, fps,
                         total_detections, elapsed, line_zones, partial,
                         road_labels)
@@ -648,23 +678,23 @@ def _summarise(model, tracks, crossing_events, frame_num, fps,
                total_detections, elapsed, line_zones, partial,
                road_labels=None) -> dict:
     """Turn raw crossing events into counts, filtering out flicker."""
-    counted, rejected = [], 0
+    counted, rejected = [], []
     for event in crossing_events:
         record = tracks[event["tracker_id"]]
-        if record.frames_seen < config.MIN_TRACK_FRAMES_TO_COUNT:
-            rejected += 1
-            continue
-        if record.mean_confidence < config.MIN_MEAN_CONFIDENCE_TO_COUNT:
-            rejected += 1
-            continue
         native_class = record.voted_class
-        counted.append({
+        row = {
             **event,
             "vehicle_type": native_class,
             "canonical_class": taxonomy.to_canonical(native_class),
             "track_frames": record.frames_seen,
             "mean_confidence": round(record.mean_confidence, 4),
-        })
+        }
+        if record.frames_seen < config.MIN_TRACK_FRAMES_TO_COUNT:
+            rejected.append({**row, "reason": "seen too briefly"})
+        elif record.mean_confidence < config.MIN_MEAN_CONFIDENCE_TO_COUNT:
+            rejected.append({**row, "reason": "low confidence"})
+        else:
+            counted.append(row)
 
     native_counts = Counter()
     canonical_counts = Counter()
@@ -691,6 +721,7 @@ def _summarise(model, tracks, crossing_events, frame_num, fps,
 
     return {
         "model_name": model.name,
+        "device": model.device,
         "native_classes": model.native_classes,
         "canonical_classes": model.canonical_classes,
         "classes": model.native_classes,
@@ -712,7 +743,8 @@ def _summarise(model, tracks, crossing_events, frame_num, fps,
 
         # Diagnostics, not counts.
         "tracks_seen_anywhere": len(tracks),
-        "crossings_rejected_short_track": rejected,
+        "crossings_rejected": len(rejected),
+        "rejected_crossings": rejected,
 
         "partial": partial,
         "_counted_events": counted,
@@ -760,7 +792,7 @@ def _write_canonical_summary(path: str, models: dict):
             writer.writerow(row)
 
         for metric in ("total_crossings",
-                       "tracks_seen_anywhere", "crossings_rejected_short_track",
+                       "tracks_seen_anywhere", "crossings_rejected",
                        "total_detections", "processing_fps"):
             writer.writerow([metric] + [models[name][metric] for name in names])
 
