@@ -2,13 +2,16 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from core import config
 from core.estimate import ProcessingSpeed
 
 
 def run(resolution="1000x1000", frames=1000, seconds=200.0, **extra):
     return {"resolution": resolution,
-            "models": {"m": {"total_frames": frames, "elapsed_seconds": seconds, **extra}}}
+            "models": {"m": {"total_frames": frames, "elapsed_seconds": seconds,
+                             "largest_picture": 1280, **extra}}}
 
 
 VIDEO = {"frames": 500, "width": 1000, "height": 1000}
@@ -16,6 +19,9 @@ VIDEO = {"frames": 500, "width": 1000, "height": 1000}
 
 class ProcessingSpeedTest(unittest.TestCase):
     def setUp(self):
+        size = mock.patch.object(config, "INFERENCE_SIZE", 1280)
+        size.start()
+        self.addCleanup(size.stop)
         self.speed = ProcessingSpeed()
         self.speed.use("m", "cpu")
 
@@ -27,7 +33,18 @@ class ProcessingSpeedTest(unittest.TestCase):
         self.speed.add_run(run())
         self.assertEqual(self.speed.seconds_for(VIDEO), 100)
         self.assertEqual(self.speed.seconds_for({**VIDEO, "frames": 1000}), 200)
-        self.assertEqual(self.speed.seconds_for({**VIDEO, "width": 2000}), 200)
+        self.assertEqual(self.speed.seconds_for({**VIDEO, "width": 1200}), 120)
+
+    def test_large_videos_are_scaled_down_first(self):
+        self.speed.add_run(run("1920x1080", seconds=60))
+        for width, height in ((1920, 1080), (2880, 1620), (1280, 720)):
+            self.assertEqual(self.speed.seconds_for({"frames": 500, "width": width, "height": height}), 30)
+
+    def test_runs_from_before_pictures_were_scaled_down_do_not_count(self):
+        old = run()
+        del old["models"]["m"]["largest_picture"]
+        self.speed.add_run(old)
+        self.assertFalse(self.speed.known)
 
     def test_one_odd_run_does_not_move_the_estimate(self):
         for seconds in (200, 210, 190, 90000):

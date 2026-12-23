@@ -49,7 +49,8 @@ class BaseModel(ABC):
 
     @property
     def device(self) -> str:
-        """What the model runs on once loaded: "cpu", "cuda" or "mps"."""
+        """What the model runs on once loaded: "cpu", "cuda", "mps",
+        "openvino-cpu" or "openvino-gpu"."""
         return "cpu"
 
     @abstractmethod

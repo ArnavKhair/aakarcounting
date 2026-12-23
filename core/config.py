@@ -14,16 +14,25 @@ import math
 # MIN_TRACK_FRAMES_TO_COUNT. Detect low, count strict.
 DEFAULT_CONFIDENCE = 0.25
 
-# Inference resolution. None means "match the video": the frame is fed to the
-# detector at its own size instead of being letterboxed down to a fixed 640,
-# which is what was costing distant vehicles half their pixels. Set an int to
-# force a specific long-side size.
-INFERENCE_SIZE = None
+# The longest side of the picture the detector looks at. Larger videos are scaled
+# down to it, smaller ones are used as they are. None means never scale.
+#
+# Bigger is not better. The detector was trained on 640-pixel pictures and cannot
+# draw a box larger than about 306 by 256 pixels, so in a 2880-pixel picture it
+# overlooks the cars and trucks closest to the camera. On the HC00011 clip, a
+# count by eye found 379 vehicles in five minutes. Matched at 2880: 102. At 1280:
+# 351. It also takes a quarter of the time.
+INFERENCE_SIZE = 1280
 
 # One vehicle, one box: when two boxes overlap by more than this, only the surer
 # one is kept, whatever the two labels are. Without it a car can be reported
 # twice in the same frame, once as a Hatchback and once as a Sedan.
 MAX_BOX_OVERLAP = 0.7
+
+# The same for two boxes that are both a truck, bus or LCV. A big vehicle close to
+# the camera gets several boxes that overlap by less than the limit above, and was
+# counted up to four times (models/_boxes.py says why).
+MAX_HEAVY_OVERLAP = 0.3
 
 # Detector input dimensions must be a multiple of this.
 STRIDE = 32
@@ -102,14 +111,13 @@ def round_to_stride(value: int, stride: int = STRIDE) -> int:
     return int(math.ceil(value / stride) * stride)
 
 
-def native_imgsz(frame) -> int:
-    """Long-side inference size matching the frame's own resolution."""
-    height, width = frame.shape[:2]
-    return round_to_stride(max(height, width))
-
-
 def resolve_imgsz(frame) -> int:
-    """Inference size for this frame, honouring INFERENCE_SIZE if set."""
-    if INFERENCE_SIZE is not None:
-        return round_to_stride(INFERENCE_SIZE)
-    return native_imgsz(frame)
+    """The long side to detect at for this frame."""
+    height, width = frame.shape[:2]
+    return round_to_stride(max(detection_size(width, height)))
+
+
+def detection_size(width: int, height: int) -> tuple:
+    """(width, height) of the picture the detector looks at."""
+    scale = min(1, INFERENCE_SIZE / max(width, height, 1)) if INFERENCE_SIZE else 1
+    return width * scale, height * scale

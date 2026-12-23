@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT))
 
 from core import aakar_categories, config, processor  # noqa: E402
 from core.base import BaseModel  # noqa: E402
-from models._rtdetr import drop_double_boxes  # noqa: E402
+from models._boxes import drop_double_boxes, drop_repeated_heavy  # noqa: E402
 
 OUT = ROOT / "outputs" / "comparison"
 SAVED_CONFIDENCE = 0.2  # lower than any rule worth trying
@@ -171,8 +171,9 @@ class SavedDetections(BaseModel):
         order = range(len(rows))
         if self._one_box and len(rows):
             order = drop_double_boxes(rows[:, 1:5], rows[:, 5], config.MAX_BOX_OVERLAP)
-        return [self.make_detection(tuple(int(v) for v in rows[i, 1:5]), rows[i, 5],
-                                    self._classes[int(rows[i, 6])]) for i in order]
+        found = [self.make_detection(tuple(int(v) for v in rows[i, 1:5]), rows[i, 5],
+                                     self._classes[int(rows[i, 6])]) for i in order]
+        return drop_repeated_heavy(found) if self._one_box else found
 
 
 class _BlankVideo:

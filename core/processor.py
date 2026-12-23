@@ -727,6 +727,7 @@ def _summarise(model, tracks, crossing_events, frame_num, fps,
     return {
         "model_name": model.name,
         "device": model.device,
+        "largest_picture": config.INFERENCE_SIZE,
         "native_classes": model.native_classes,
         "canonical_classes": model.canonical_classes,
         "classes": model.native_classes,

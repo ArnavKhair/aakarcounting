@@ -12,6 +12,8 @@ from ultralytics import YOLO
 from core import config
 from core.base import BaseModel, Detection
 from core.paths import WEIGHTS_DIR, ensure_weights_dir
+from models import _openvino
+from models._boxes import drop_repeated_heavy
 from models._device import pick_device
 
 
@@ -30,7 +32,8 @@ class UltralyticsModel(BaseModel):
         self._native_classes = list(declared_classes or [])
         self._conf = conf
         self._one_box_per_vehicle = one_box_per_vehicle
-        self._device = device
+        self._device = device      # what PyTorch is told to use
+        self._runs_on = device     # what the detection really runs on
         self._input_size = input_size  # None: config decides
         self._model = None
 
@@ -44,7 +47,7 @@ class UltralyticsModel(BaseModel):
 
     @property
     def device(self) -> str:
-        return self._device or "cpu"
+        return self._runs_on or "cpu"
 
     @property
     def weights_path(self) -> str:
@@ -78,10 +81,15 @@ class UltralyticsModel(BaseModel):
             self._download()
 
         self._model = YOLO(self.weights_path)
-        self._device = self._device or pick_device()
+        self._runs_on = self._device = self._device or pick_device()
         # The checkpoint is the authority on class names -- the declared list
         # is only a placeholder for the UI.
         self._native_classes = list(self._model.names.values())
+        if self._device == "cpu" and _openvino.is_available():
+            try:
+                self._model, self._runs_on = _openvino.load(self.weights_path)
+            except Exception as error:  # slower, but it works
+                print(f"  OpenVINO cannot be used, staying with PyTorch: {error}")
 
     def detect(self, frame) -> list[Detection]:
         if self._model is None:
@@ -109,4 +117,4 @@ class UltralyticsModel(BaseModel):
                 detections.append(self.make_detection(
                     (int(x1), int(y1), int(x2), int(y2)), confidence,
                     self._model.names[int(label)]))
-        return detections
+        return drop_repeated_heavy(detections) if self._one_box_per_vehicle else detections

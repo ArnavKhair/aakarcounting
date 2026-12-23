@@ -8,7 +8,8 @@ import numpy as np
 
 from core import config
 from models._device import pick_device
-from models._rtdetr import convert_weights, drop_double_boxes
+from models._boxes import drop_double_boxes, drop_repeated_heavy
+from models._rtdetr import convert_weights
 from tools import compare_models
 
 
@@ -32,6 +33,65 @@ class DoubleBoxesTest(unittest.TestCase):
 
     def test_no_boxes(self):
         self.assertEqual(drop_double_boxes(np.zeros((0, 4)), np.zeros(0), 0.7), [])
+
+
+class PictureSizeTest(unittest.TestCase):
+    def test_large_pictures_are_scaled_down_and_small_ones_are_not(self):
+        with mock.patch.object(config, "INFERENCE_SIZE", 1280):
+            for (width, height), size in (((2880, 1620), 1280), ((1920, 1080), 1280),
+                                          ((1080, 1920), 1280), ((1280, 720), 1280), ((640, 480), 640)):
+                self.assertEqual(config.resolve_imgsz(np.zeros((height, width, 3))), size)
+        with mock.patch.object(config, "INFERENCE_SIZE", None):
+            self.assertEqual(config.resolve_imgsz(np.zeros((1620, 2880, 3))), 2880)
+
+
+class OpenVINOTest(unittest.TestCase):
+    """Which engine is used. That its boxes are right was checked on real clips."""
+
+    def load(self, device, available, **openvino):
+        from models import _ultralytics, yolov11s_uvh26
+        model = yolov11s_uvh26.create(device=device)
+        with mock.patch.object(_ultralytics, "YOLO") as yolo, mock.patch("builtins.print"), \
+                mock.patch("os.path.exists", return_value=True), \
+                mock.patch.object(_ultralytics._openvino, "is_available", return_value=available), \
+                mock.patch.object(_ultralytics._openvino, "load", **openvino) as load:
+            yolo.return_value.names = {0: "Sedan"}
+            model.load()
+        self.assertEqual(model.native_classes, ["Sedan"])
+        return model.device, load.called
+
+    def test_used_on_the_processor_when_installed(self):
+        ready = {"return_value": (mock.Mock(), "openvino-gpu")}
+        self.assertEqual(self.load("cpu", True, **ready), ("openvino-gpu", True))
+        self.assertEqual(self.load("cpu", False, **ready), ("cpu", False))
+        self.assertEqual(self.load("cuda", True, **ready), ("cuda", False))
+
+    def test_pytorch_takes_over_when_it_fails(self):
+        self.assertEqual(self.load("cpu", True, side_effect=RuntimeError("no")), ("cpu", True))
+
+
+class RepeatedHeavyTest(unittest.TestCase):
+    def kept(self, *found):
+        model = compare_models.SavedDetections.__new__(compare_models.SavedDetections)
+        return [(d.native_class, d.confidence) for d in drop_repeated_heavy(
+            [model.make_detection(box, confidence, name) for name, confidence, box in found])]
+
+    def test_one_truck_with_boxes_a_step_apart(self):
+        # Taken from the HC00011 clip at 204.6 s: one red truck.
+        self.assertEqual(self.kept(("Truck", 0.89, (1311, 832, 2229, 1601)),
+                                   ("Truck", 0.91, (1119, 832, 2037, 1601)),
+                                   ("Bus", 0.85, (1215, 736, 2133, 1505)),
+                                   ("Three-wheeler", 0.72, (1903, 798, 2201, 1170))),
+                         [("Truck", 0.91), ("Three-wheeler", 0.72)])
+
+    def test_vehicles_beside_each_other_stay(self):
+        self.assertEqual(len(self.kept(("Truck", 0.9, (0, 0, 100, 100)),
+                                       ("Bus", 0.8, (60, 0, 160, 100)))), 2)
+
+    def test_other_vehicles_in_front_of_a_truck_stay(self):
+        self.assertEqual(len(self.kept(("Truck", 0.9, (0, 0, 100, 100)),
+                                       ("Sedan", 0.8, (10, 20, 100, 100)),
+                                       ("SUV", 0.7, (0, 20, 90, 100)))), 3)
 
 
 class ConvertWeightsTest(unittest.TestCase):
