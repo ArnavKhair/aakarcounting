@@ -36,6 +36,11 @@ echo.
 echo Upgrading pip...
 pip install --upgrade pip --quiet
 
+REM The normal PyTorch for Windows cannot use an NVIDIA card
+echo.
+echo Checking for an NVIDIA graphics card...
+python tools\setup_graphics.py
+
 REM Install dependencies
 echo.
 echo Installing dependencies...
