@@ -30,6 +30,7 @@ from core import aakar_categories
 REPORT_NAME = "Traffic Count Report.xlsx"
 RAW_DIR = "raw data"  # only in folders written by v1.3.0
 DETECTIONS_NAME = "detections.csv"
+NOT_INCLUDED_NAME = "Not included.txt"
 SUMMARY_NAME = "summary.json"
 
 DASH = "-"
@@ -164,7 +165,7 @@ def build_share_text(summary: dict) -> str:
 # ── The Excel report ───────────────────────────────────────────────────────
 
 def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
-    """Write Traffic Count Report.xlsx: Overview, By Road, Crossings."""
+    """Write Traffic Count Report.xlsx: By Road, Crossings."""
     # Imported here so a machine that has not installed openpyxl yet can
     # still finish a run and keep its raw results.
     from openpyxl import Workbook
@@ -202,46 +203,12 @@ def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
 
     data = _model_data(summary)
     roads = data.get("road_counts") or {}
-    moment = _processed_at(summary)
 
     book = Workbook()
 
-    # Overview
-    sheet = book.active
-    sheet.title = "Overview"
-    sheet["A1"] = "Traffic Count Report"
-    sheet["A1"].font = Font(bold=True, size=16)
-    row = 3
-    for label, value in (
-        ("Video", summary.get("video_name") or ""),
-        ("Processed on", f"{_date(moment)}, {moment:%H:%M}" if moment else ""),
-        ("Video length", format_video_length(summary.get("duration_seconds"))),
-        ("Resolution", summary.get("resolution") or ""),
-        ("Total vehicles", data.get("total_crossings") or 0),
-    ):
-        sheet.cell(row=row, column=1, value=label).font = bold
-        sheet.cell(row=row, column=2, value=value).alignment = Alignment(horizontal="left")
-        row += 1
-    row += 1
-    header(sheet, row, ["Road", "Vehicles"])
-    row += 1
-    for label, road in roads.items():
-        body(sheet, row, [label, road.get("total") or 0])
-        row += 1
-    body(sheet, row, ["Total", data.get("total_crossings") or 0], total=True)
-    row += 2
-    for label, value in (
-        ("Counting method", summary.get("counting_method") or ""),
-        ("Model", data.get("model_name") or ""),
-        ("Software version", summary.get("app_version") or ""),
-    ):
-        sheet.cell(row=row, column=1, value=label).font = bold
-        sheet.cell(row=row, column=2, value=value)
-        row += 1
-    widths(sheet, [24, 44])
-
     # By Road
-    sheet = book.create_sheet("By Road")
+    sheet = book.active
+    sheet.title = "By Road"
     labels = list(roads)
     header(sheet, 1, ["Vehicle category"] + labels + ["Total"])
     per_road = [_road_categories(roads[label]) for label in labels]
@@ -350,16 +317,28 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
     return folder
 
 
-def write_zip(folder, target):
-    """Pack a run's report and per-frame detections into one ZIP file."""
-    folder = Path(folder)
-    detections = folder / DETECTIONS_NAME
-    if not detections.is_file():
-        detections = folder / RAW_DIR / DETECTIONS_NAME
+def write_zip(folders: list, target, missing: list = ()):
+    """Pack the results of one or more videos into one ZIP file.
+
+    Every video gets its own folder, named like its Final Results folder, with
+    its report and its per-frame detections. missing names finished videos
+    that have no report to pack: they are listed in a text file, so a video is
+    never left out without a word.
+    """
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.write(folder / REPORT_NAME, REPORT_NAME)
-        if detections.is_file():
-            archive.write(detections, DETECTIONS_NAME)
+        for folder in map(Path, folders):
+            detections = folder / DETECTIONS_NAME
+            if not detections.is_file():
+                detections = folder / RAW_DIR / DETECTIONS_NAME
+            archive.write(folder / REPORT_NAME, f"{folder.name}/{REPORT_NAME}")
+            if detections.is_file():
+                archive.write(detections, f"{folder.name}/{DETECTIONS_NAME}")
+        if missing:
+            archive.writestr(NOT_INCLUDED_NAME, "\r\n".join([
+                "These videos were processed, but their Excel report is missing.",
+                "It could not be written, or its folder was moved or renamed.",
+                "", *missing, "",
+            ]))
 
 
 def find_folder(final_root, video_id: str):

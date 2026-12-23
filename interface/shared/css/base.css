@@ -4,6 +4,11 @@
   box-sizing: border-box;
 }
 
+/* Wins over any display a component sets for itself. */
+[hidden] {
+  display: none !important;
+}
+
 html, body {
   height: 100%;
   overflow: hidden;

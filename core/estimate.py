@@ -1,0 +1,80 @@
+"""How long a video will take to process on this computer.
+
+The detector looks at every pixel of every frame, so the time per frame grows
+with the size of the picture, and seconds per megapixel is one number that
+holds for videos of any resolution. It is taken from the runs this computer
+has already finished, which include everything a run spends time on.
+
+Another model, or the same one on the graphics chip instead of the processor,
+has a speed of its own, so only runs made the way the app works now count.
+"""
+import json
+import statistics
+from pathlib import Path
+from typing import Optional
+
+# Enough runs to even out one odd one, recent enough to follow a change of
+# computer, model or settings.
+RECENT_RUNS = 10
+# A shorter run says more about starting up than about speed.
+MIN_RUN_SECONDS = 5
+
+
+class ProcessingSpeed:
+    def __init__(self):
+        # (model, device) -> seconds per megapixel, oldest first
+        self._all_runs: dict[tuple, list[float]] = {}
+        self._measured: dict[tuple, float] = {}  # from a speed test
+        self._setup: Optional[tuple] = None      # what the app runs on now
+
+    def use(self, model_name: str, device: str):
+        """Say what the app runs on, which is known once the model is loaded."""
+        self._setup = (model_name, device)
+
+    @property
+    def _runs(self) -> list[float]:
+        return self._all_runs.get(self._setup, [])
+
+    @property
+    def known(self) -> bool:
+        return bool(self._runs) or self._setup in self._measured
+
+    def load(self, outputs_dir):
+        """Learn from the summaries of earlier runs."""
+        paths = sorted(Path(outputs_dir).glob("*/summary.json"),
+                       key=lambda p: p.stat().st_mtime)
+        for path in paths:
+            try:
+                self.add_run(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+
+    def add_run(self, summary: dict):
+        """Learn from one finished run. Anything unusable is ignored."""
+        try:
+            width, height = map(int, summary["resolution"].split("x"))
+            name, run = next(iter(summary["models"].items()))
+            seconds = run["elapsed_seconds"]
+            megapixels = run["total_frames"] * width * height / 1e6
+            if seconds >= MIN_RUN_SECONDS and megapixels > 0:
+                # Runs from before the device was recorded were on the processor.
+                setup = (name, run.get("device", "cpu"))
+                runs = self._all_runs.get(setup, [])
+                self._all_runs[setup] = [*runs, seconds / megapixels][-RECENT_RUNS:]
+        except (KeyError, ValueError, TypeError, AttributeError, StopIteration):
+            pass
+
+    def set_measured(self, seconds: float, width: int, height: int):
+        """The result of a speed test, used until a real run has finished."""
+        self._measured[self._setup] = seconds / (width * height / 1e6)
+
+    def seconds_for(self, meta: dict) -> Optional[float]:
+        """The estimate for one video, or None if there is nothing to go by."""
+        frames = meta.get("frames") or 0
+        megapixels = frames * (meta.get("width") or 0) * (meta.get("height") or 0) / 1e6
+        if not self.known or megapixels <= 0:
+            return None
+        # The median: one run made while the computer was busy, or paused
+        # overnight, should not move the estimate.
+        rate = statistics.median(self._runs) if self._runs else self._measured[self._setup]
+        return round(megapixels * rate, 1)

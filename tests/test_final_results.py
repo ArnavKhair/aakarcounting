@@ -194,20 +194,8 @@ class ReportTest(unittest.TestCase):
     def rows(self, sheet):
         return [list(r) for r in self.book[sheet].iter_rows(values_only=True)]
 
-    def test_three_sheets(self):
-        self.assertEqual(self.book.sheetnames, ["Overview", "By Road", "Crossings"])
-
-    def test_overview(self):
-        pairs = {r[0]: r[1] for r in self.rows("Overview") if r[0]}
-        self.assertEqual(pairs["Video"], "MG_Road_cam2")
-        self.assertEqual(pairs["Processed on"], "11 Nov 2026, 14:30")
-        self.assertEqual(pairs["Video length"], "5 min")
-        self.assertEqual(pairs["Total vehicles"], 459)
-        self.assertEqual(pairs["left"], 234)
-        self.assertEqual(pairs["right"], 216)
-        self.assertEqual(pairs["center"], 9)
-        self.assertEqual(pairs["Model"], "YOLOv11-S (UVH-26)")
-        self.assertEqual(pairs["Software version"], "v1.3.0")
+    def test_sheets(self):
+        self.assertEqual(self.book.sheetnames, ["By Road", "Crossings"])
 
     def test_by_road_has_sixteen_rows_in_aakar_order_with_headings(self):
         rows = self.rows("By Road")
@@ -289,12 +277,26 @@ class PublishTest(unittest.TestCase):
     def test_zip_holds_the_report_and_the_detections(self):
         folder, _ = self.publish()
         target = Path(self._tmp.name) / "run.zip"
-        fr.write_zip(folder, target)
+        fr.write_zip([folder], target)
         with zipfile.ZipFile(target) as archive:
             self.assertEqual(sorted(archive.namelist()),
-                             ["Traffic Count Report.xlsx", "detections.csv"])
-            self.assertEqual(archive.read("detections.csv"),
+                             [f"{folder.name}/Traffic Count Report.xlsx",
+                              f"{folder.name}/detections.csv"])
+            self.assertEqual(archive.read(f"{folder.name}/detections.csv"),
                              (folder / "detections.csv").read_bytes())
+
+    def test_one_zip_holds_every_video_in_its_own_folder(self):
+        first, _ = self.publish()
+        self.make_work()
+        second, _ = self.publish()   # same name, same minute
+        target = Path(self._tmp.name) / "queue.zip"
+        fr.write_zip([first, second], target, missing=["Gate C.mp4"])
+        with zipfile.ZipFile(target) as archive:
+            self.assertEqual(sorted(archive.namelist()), sorted(
+                [f"{folder.name}/{name}" for folder in (first, second)
+                 for name in ("Traffic Count Report.xlsx", "detections.csv")]
+                + ["Not included.txt"]))
+            self.assertIn("Gate C.mp4", archive.read("Not included.txt").decode())
 
     def test_run_from_v1_3_0_is_still_found_and_zipped(self):
         old = self.final_root / "old run"
@@ -305,10 +307,10 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(fr.find_folder(self.final_root, "62f33e0ec8c4"), old)
         self.assertIsNone(fr.find_folder(self.final_root, "nope"))
         target = Path(self._tmp.name) / "old.zip"
-        fr.write_zip(old, target)
+        fr.write_zip([old], target)
         with zipfile.ZipFile(target) as archive:
             self.assertEqual(sorted(archive.namelist()),
-                             ["Traffic Count Report.xlsx", "detections.csv"])
+                             ["old run/Traffic Count Report.xlsx", "old run/detections.csv"])
 
     def test_second_run_of_the_same_video_gets_its_own_folder(self):
         first, _ = self.publish()

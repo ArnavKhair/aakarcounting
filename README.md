@@ -26,16 +26,20 @@ Or double-click `start.bat`.
 
 ## How It Works
 
-### 1. Upload Video
-Select a video file (MP4, AVI, MOV, MKV, WebM) through the web interface.
+### 1. Add Videos
+Choose or drop one or more video files (MP4, AVI, MOV, MKV, WebM). They form a queue.
 
 ### 2. Annotate Roads
+A grid shows the first frame of every video. Click one to draw on it. Processing can start once every video has a road area and a counting line. The screen shows the estimated processing time, based on earlier runs on the same computer (`core/estimate.py`).
+
 - **Pen Tool (P):** Draw polygons around road areas
 - **Line Tool (L):** Draw counting lines across each road
 - **Label:** Name each road (e.g., "Main Street Northbound")
 
 ### 3. Process
 The AI model detects and tracks vehicles across all frames. Live preview shows annotated frames with road labels and running counts.
+
+Videos are processed one at a time. While the queue runs, the waiting videos can be reordered or removed and new ones added. The queue belongs to the server, not the browser tab, so closing the page does not stop it. It is kept in memory: closing the app ends it, and unfinished videos have to be added again.
 
 ### 4. Results
 View per-road crossing counts broken down by Aakar's vehicle categories. Every finished run is saved to its own folder under `Final Results/` with an Excel report. **Copy for WhatsApp** puts an overview of the run on the clipboard, formatted to paste into a chat.
@@ -45,20 +49,29 @@ View per-road crossing counts broken down by Aakar's vehicle categories. Every f
 ```
 server.py                   FastAPI server (REST + WebSocket)
 interface/                  Web frontend (HTML/CSS/JS)
-  file-input/               Video upload screen
+  file-input/               Upload screen: add videos to the queue
+  queue-setup/              Grid of all new videos with their roads and lines
   option1/                  Annotation tool (pen + line drawing)
-  processing/               Live processing preview
+  processing/               Live processing preview and the queue
   results/                  Per-road results display
-  shared/                   CSS variables, base styles, WebSocket client
+  shared/                   CSS variables, base styles, WebSocket and queue clients
 core/
   base.py                   BaseModel interface
   taxonomy.py               Canonical vehicle classes
   processor.py              Detection → tracking → counting pipeline
+  video_queue.py            The processing queue and its worker thread
+  estimate.py               How long a video will take on this computer
   overlay.py                Annotated frame rendering
 models/
   __init__.py               MODEL_REGISTRY
+  _device.py                Picks the graphics chip when there is one
   _ultralytics.py           Shared YOLO loading + inference
   yolov11s_uvh26.py         YOLOv11-S (14 Indian vehicle types)
+  _rtdetr.py                RT-DETR loading + inference
+  rtdetrv2s_uvh26.py        RT-DETRv2-S, being evaluated; the app does not use it yet
+tools/
+  compare_models.py         Compares models and counting rules with a manual count
+  motion_heatmap.py         Shows where traffic moves, for placing lines
 ```
 
 ## Model
@@ -68,6 +81,8 @@ models/
 | YOLOv11-S (UVH-26) | `models/yolov11s_uvh26.py` | 14 Indian vehicle types | AIM@IISc (HuggingFace) |
 
 Model weights are not in the repo. Each model downloads its own from HuggingFace on first use into `models/weights/`.
+
+The model runs on an NVIDIA card or Apple's graphics chip when there is one, and on the processor otherwise.
 
 ## Canonical Taxonomy
 
@@ -100,6 +115,7 @@ All settings in `core/config.py`:
 |---------|---------|-------------|
 | `INFERENCE_SIZE` | `None` | `None` = native resolution |
 | `DEFAULT_CONFIDENCE` | 0.25 | Detection confidence threshold |
+| `MAX_BOX_OVERLAP` | 0.7 | Boxes that overlap more than this are taken for one vehicle |
 | `MIN_TRACK_FRAMES_TO_COUNT` | 3 | Minimum track frames to count a crossing |
 | `LINE_POSITION` | 0.35 | Fallback line position (fraction of frame height) |
 
@@ -116,10 +132,10 @@ Final Results/
 
 | File | Contents |
 |------|----------|
-| `Traffic Count Report.xlsx` | **Overview** (video, date, totals per road), **By Road** (every vehicle category against every road), **Crossings** (one row per counted vehicle) |
+| `Traffic Count Report.xlsx` | **By Road** (every vehicle category against every road, with totals), **Crossings** (one row per counted vehicle) |
 | `detections.csv` | Every per-frame detection with tracker_id |
 
-**Download results (ZIP)** on the results page gives both files in one ZIP.
+**Download results** on the processing screen and the results pages gives one ZIP with a folder like this for every finished video in the queue. A finished video whose report is missing is named in `Not included.txt`. Videos removed from the queue are not in the ZIP, but stay in `Final Results/`.
 
 While a run is in progress its files and checkpoint live in `outputs/<video id>/`; the results move to `Final Results/` when the run completes. `outputs/<video id>/summary.json` stays behind, because the results page reads it.
 

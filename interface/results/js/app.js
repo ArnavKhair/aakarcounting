@@ -1,3 +1,6 @@
+import { queueApi, downloadLabel, formatClock } from '/shared/js/queue-api.js';
+import { watchForChime } from '/shared/js/chime.js';
+
 const modelName = document.getElementById('model-name');
 const metricCrossings = document.getElementById('metric-crossings');
 const metricRoads = document.getElementById('metric-roads');
@@ -56,8 +59,7 @@ function formatProcessedAt(iso) {
   const date = iso ? new Date(iso) : null;
   if (!date || isNaN(date)) return '';
   const day = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-  const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  return `${day}, ${time}`;
+  return `${day}, ${formatClock(date)}`;
 }
 
 // navigator.clipboard only exists on localhost or https. The page can also be
@@ -96,35 +98,31 @@ if (!videoId) {
   setTimeout(() => { window.location.href = '../file-input/'; }, 2000);
 } else {
   let results = null;
-  const cached = sessionStorage.getItem('results');
-  if (cached) {
-    try {
-      results = JSON.parse(cached);
-    } catch (e) {
-      results = null;
-    }
-  }
-  // Results left over from another video are not this video's results.
-  if (results && results.video_id && results.video_id !== videoId) {
-    results = null;
-  }
+  fetch(`/api/results/${videoId}`)
+    .then(res => {
+      if (!res.ok) throw new Error('Results not found');
+      return res.json();
+    })
+    .then(data => {
+      results = data;
+      renderResults(data);
+    })
+    .catch(err => {
+      showError('Failed to load results: ' + err.message);
+    });
 
-  if (results) {
-    renderResults(results);
-  } else {
-    fetch(`/api/results/${videoId}`)
-      .then(res => {
-        if (!res.ok) throw new Error('Results not found');
-        return res.json();
-      })
-      .then(data => {
-        results = data;
-        renderResults(data);
-      })
-      .catch(err => {
-        showError('Failed to load results: ' + err.message);
-      });
-  }
+  // The rest of the queue may move on while this page is open.
+  let queue = null;
+  const loadQueue = () => queueApi.get().then((next) => {
+    queue = next;
+    const others = queue.items.some(i => i.video_id !== videoId && i.status !== 'draft');
+    document.getElementById('btn-queue').hidden = !others;
+    document.getElementById('download-label').textContent =
+      (inQueue() && downloadLabel(queue)) || 'Download results (ZIP)';
+  }).catch(err => console.warn('Failed to load the queue:', err));
+  const inQueue = () => queue && queue.items.some(i => i.video_id === videoId);
+  loadQueue();
+  window.addEventListener('focus', loadQueue);
 
   document.getElementById('btn-copy-whatsapp').addEventListener('click', async () => {
     if (!results || !results.share_text) {
@@ -139,7 +137,8 @@ if (!videoId) {
   });
 
   document.getElementById('btn-download').addEventListener('click', () => {
-    if (results && results.report_error) {
+    // The ZIP can still hold the other videos of the queue.
+    if (results && results.report_error && !(inQueue() && downloadLabel(queue))) {
       showError('The Excel report could not be written for this run: ' + results.report_error);
       return;
     }
@@ -147,7 +146,6 @@ if (!videoId) {
   });
 
   document.getElementById('btn-new-video').addEventListener('click', () => {
-    sessionStorage.clear();
     window.location.href = '../file-input/';
   });
 }
@@ -360,3 +358,5 @@ function renderRoadChart(canvas, rows, baseColor) {
     },
   });
 }
+
+watchForChime();

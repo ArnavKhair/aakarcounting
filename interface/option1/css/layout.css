@@ -23,6 +23,36 @@
   overflow-y: auto;
 }
 
+/* Which video this is */
+.sidebar__video {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+.sidebar__back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: -3px;
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--color-primary);
+}
+
+.sidebar__back:hover {
+  text-decoration: underline;
+}
+
+.sidebar__video-name {
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.sidebar__video-position {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
 .sidebar__instruction {
   padding: var(--space-4);
   border-bottom: 1px solid var(--color-border-light);
@@ -306,48 +336,4 @@
 
 .action-bar.visible {
   display: flex;
-}
-
-/* Error banner */
-.error-banner {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  background: var(--color-danger);
-  color: var(--color-text-inverse);
-  padding: var(--space-3) var(--space-4);
-  z-index: 9999;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-sm);
-  display: none;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.error-banner.visible {
-  display: flex;
-}
-
-/* Complete screen */
-.complete-screen {
-  position: fixed;
-  inset: 0;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: var(--space-6);
-  background: var(--color-bg);
-  z-index: var(--z-complete-screen);
-}
-
-.complete-screen.visible {
-  display: flex;
-}
-
-.complete-screen__title {
-  font-size: var(--font-size-xl);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text);
 }

@@ -21,10 +21,18 @@ if (!CanvasRenderingContext2D.prototype.roundRect) {
 }
 
 export class AnnotationOverlay {
-  constructor(canvas, video) {
+  /**
+   * firstFrame is a loaded image of the video's first frame. Its size is the
+   * coordinate space of everything drawn. The video itself may arrive later,
+   * and may be a smaller copy, so its own size is never used.
+   */
+  constructor(canvas, video, firstFrame) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.video = video;
+    this.firstFrame = firstFrame;
+    this.width = firstFrame.naturalWidth;
+    this.height = firstFrame.naturalHeight;
 
     // The box the video and canvas both fill (see .video-frame in layout.css).
     // CSS centres it in the workspace; this class sizes it to the video's
@@ -37,15 +45,11 @@ export class AnnotationOverlay {
     // Re-fit when the workspace changes size (window resize, sidebar change).
     this._resizeObserver = new ResizeObserver(() => this._fitFrameBox());
     this._resizeObserver.observe(this.workspace);
-
-    // Re-sync once the real frame size is known (or changes).
-    video.addEventListener('loadedmetadata', () => this._syncSize());
-    video.addEventListener('resize', () => this._syncSize());
   }
 
   _syncSize() {
-    const vw = this.video.videoWidth || 1280;
-    const vh = this.video.videoHeight || 720;
+    const vw = this.width;
+    const vh = this.height;
     const dpr = window.devicePixelRatio || 1;
 
     this.canvas.width = vw * dpr;
@@ -57,8 +61,8 @@ export class AnnotationOverlay {
 
   /** Size the frame box to the largest video-shaped rectangle that fits. */
   _fitFrameBox() {
-    const vw = this.video.videoWidth || 1280;
-    const vh = this.video.videoHeight || 720;
+    const vw = this.width;
+    const vh = this.height;
     const cw = this.workspace.clientWidth;
     const ch = this.workspace.clientHeight;
     if (!cw || !ch) return;
@@ -68,11 +72,13 @@ export class AnnotationOverlay {
     this.frameBox.style.height = vh * scale + 'px';
   }
 
-  /** Convert a point in video pixels to a fraction (0-1) of the frame box. */
+  /** Convert a point in frame pixels to a fraction (0-1) of the frame box. */
   toNormalized(p) {
-    const vw = this.video.videoWidth || 1280;
-    const vh = this.video.videoHeight || 720;
-    return { x: p.x / vw, y: p.y / vh };
+    return { x: p.x / this.width, y: p.y / this.height };
+  }
+
+  fromNormalized(p) {
+    return { x: p.x * this.width, y: p.y * this.height };
   }
 
   syncSize() {
@@ -81,8 +87,8 @@ export class AnnotationOverlay {
 
   screenToCanvas(screenX, screenY) {
     const rect = this.canvas.getBoundingClientRect();
-    const vw = this.video.videoWidth || 1280;
-    const vh = this.video.videoHeight || 720;
+    const vw = this.width;
+    const vh = this.height;
 
     if (rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
 
@@ -94,8 +100,8 @@ export class AnnotationOverlay {
 
   canvasToScreen(cx, cy) {
     const rect = this.canvas.getBoundingClientRect();
-    const vw = this.video.videoWidth || 1280;
-    const vh = this.video.videoHeight || 720;
+    const vw = this.width;
+    const vh = this.height;
 
     return {
       x: rect.left + (cx / vw) * rect.width,
@@ -104,14 +110,14 @@ export class AnnotationOverlay {
   }
 
   clear() {
-    const vw = this.video.videoWidth || 1280;
-    const vh = this.video.videoHeight || 720;
+    const vw = this.width;
+    const vh = this.height;
     this.ctx.clearRect(0, 0, vw, vh);
   }
 
   drawDimOverlay() {
-    const vw = this.video.videoWidth || 1280;
-    const vh = this.video.videoHeight || 720;
+    const vw = this.width;
+    const vh = this.height;
     this.ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
     this.ctx.fillRect(0, 0, vw, vh);
   }
@@ -224,7 +230,7 @@ export class AnnotationOverlay {
   }
 
   drawRoadCount(count) {
-    const vw = this.video.videoWidth || 1280;
+    const vw = this.width;
     const x = vw - 16;
     const y = 16;
     const text = `${count} road${count !== 1 ? 's' : ''}`;
@@ -252,14 +258,13 @@ export class AnnotationOverlay {
    * the same video-pixel coordinates, so they cannot be misaligned.
    */
   drawVideoFrame() {
-    const vw = this.video.videoWidth || 1280;
-    const vh = this.video.videoHeight || 720;
+    const vw = this.width;
+    const vh = this.height;
     // HAVE_CURRENT_DATA (2) or better means there is a frame to paint.
     if (this.video.readyState >= 2) {
       this.ctx.drawImage(this.video, 0, 0, vw, vh);
     } else {
-      this.ctx.fillStyle = '#000';
-      this.ctx.fillRect(0, 0, vw, vh);
+      this.ctx.drawImage(this.firstFrame, 0, 0, vw, vh);
     }
   }
 

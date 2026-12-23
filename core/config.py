@@ -20,6 +20,11 @@ DEFAULT_CONFIDENCE = 0.25
 # force a specific long-side size.
 INFERENCE_SIZE = None
 
+# One vehicle, one box: when two boxes overlap by more than this, only the surer
+# one is kept, whatever the two labels are. Without it a car can be reported
+# twice in the same frame, once as a Hatchback and once as a Sedan.
+MAX_BOX_OVERLAP = 0.7
+
 # Detector input dimensions must be a multiple of this.
 STRIDE = 32
 

@@ -17,87 +17,39 @@
 <body>
   <div class="upload-page">
     <div class="upload-card">
-      <div class="upload-card__icon">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-          <polyline points="17 8 12 3 7 8"/>
-          <line x1="12" y1="3" x2="12" y2="15"/>
-        </svg>
-      </div>
-
       <h1 class="upload-card__title">Vehicle Counting AI</h1>
       <p class="upload-card__subtitle">Multi-Model Comparison for Indian Roads</p>
 
-      <div class="upload-card__divider"></div>
+      <a class="queue-link" id="queue-link" href="../processing/" hidden>
+        <span id="queue-link-text"></span>
+        <span class="queue-link__action">View queue</span>
+      </a>
 
-      <h2 class="upload-card__heading">Select a video file</h2>
-      <p class="upload-card__formats">MP4, AVI, MOV, MKV, WebM</p>
-      <p class="upload-card__recommendation">Recommended: up to 2 GB / ~1 hour. Larger files work but take longer.</p>
+      <input type="file" id="file-input" accept="video/*,.mp4,.avi,.mov,.mkv,.webm" multiple hidden>
 
-      <input type="file" id="file-input" accept="video/*,.mp4,.avi,.mov,.mkv,.webm" hidden>
-
-      <div class="upload-card__select" id="btn-select">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <button class="drop-zone" id="drop-zone" type="button">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
           <polyline points="17 8 12 3 7 8"/>
           <line x1="12" y1="3" x2="12" y2="15"/>
         </svg>
-        Select Video File
-      </div>
+        <span class="drop-zone__title" id="drop-zone-title">Add videos to the queue</span>
+        <span class="drop-zone__hint">Drop them here, or click to choose one or more files</span>
+        <span class="drop-zone__formats">MP4, AVI, MOV, MKV, WebM. Recommended: up to 2 GB / ~1 hour each.</span>
+      </button>
 
-      <div class="upload-card__info" id="upload-info" style="display: none;">
-        <div class="upload-card__filename" id="info-filename"></div>
-        <div class="upload-card__meta" id="info-meta"></div>
-        <div class="upload-card__estimate" id="info-estimate"></div>
-      </div>
+      <section class="upload-queue" id="upload-queue" hidden>
+        <h2 class="upload-queue__heading" id="upload-queue-heading"></h2>
+        <ol class="upload-queue__list" id="upload-list"></ol>
+      </section>
 
-      <div class="upload-card__warning" id="upload-warning" style="display: none;">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-          <line x1="12" y1="9" x2="12" y2="13"/>
-          <line x1="12" y1="17" x2="12.01" y2="17"/>
-        </svg>
-        <span id="warning-text"></span>
-      </div>
-
-      <div class="upload-card__continue" id="btn-continue" style="display: none;">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="5" y1="12" x2="19" y2="12"/>
-          <polyline points="12 5 19 12 12 19"/>
-        </svg>
-        Annotate Video
-      </div>
-
-      <div class="upload-card__progress" id="upload-progress" style="display: none;">
-        <div class="progress-bar">
-          <div class="progress-bar__fill" id="progress-fill"></div>
-        </div>
-        <div class="progress-bar__text" id="progress-text">Uploading...</div>
-      </div>
+      <button class="btn btn--primary btn--lg upload-card__continue" id="btn-continue" hidden></button>
 
       <p class="upload-card__version" id="version"></p>
     </div>
-
-    <div class="error-banner" id="error-banner"></div>
-
-    <div class="resume-dialog" id="resume-dialog" style="display: none;">
-      <div class="resume-dialog__backdrop"></div>
-      <div class="resume-dialog__content">
-        <div class="resume-dialog__icon">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"/>
-            <polyline points="12 6 12 12 16 14"/>
-          </svg>
-        </div>
-        <h3 class="resume-dialog__title">Resume Previous Session?</h3>
-        <p class="resume-dialog__message" id="resume-message">A previous processing session was interrupted. Resume from where it left off?</p>
-        <div class="resume-dialog__actions">
-          <button class="btn btn--secondary" id="btn-start-fresh">Start Fresh</button>
-          <button class="btn btn--primary" id="btn-resume">Resume</button>
-        </div>
-      </div>
-    </div>
   </div>
+
+  <div class="error-banner" id="error-banner" role="alert"></div>
 
   <script type="module" src="js/app.js"></script>
 </body>

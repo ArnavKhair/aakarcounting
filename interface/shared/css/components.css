@@ -103,6 +103,11 @@
   height: 18px;
 }
 
+.tool-btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
 /* Divider */
 .divider {
   width: 1px;
@@ -187,4 +192,73 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   color: var(--color-text-muted);
+}
+
+/* Small icon-only button */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.icon-btn:hover {
+  color: var(--color-text);
+  background: var(--color-border-light);
+}
+
+.icon-btn:disabled {
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+/* Progress bar */
+.progress-bar {
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  background: var(--color-border-light);
+  border-radius: var(--radius-full);
+}
+
+.progress-bar__fill {
+  width: 0%;
+  height: 100%;
+  background: var(--color-primary);
+  border-radius: var(--radius-full);
+  transition: width var(--transition-normal);
+}
+
+/* Error banner */
+.error-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 9999;
+  display: none;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-inverse);
+  background: var(--color-danger);
+}
+
+.error-banner.visible {
+  display: flex;
+}
+
+/* An item being dragged to a new place (see shared/js/sortable.js) */
+[draggable="true"] {
+  cursor: grab;
+}
+
+.dragging {
+  opacity: 0.4;
 }
