@@ -143,7 +143,7 @@ class ReplayTest(unittest.TestCase):
 
     def test_counts_and_reasons(self):
         path = self.saved([(0, 60, 20, 0.9, 0), (0, 60, 100, 0.5, 1), (26, 32, 180, 0.9, 0)])
-        with mock.patch.object(config, "MIN_TRACK_FRAMES_TO_COUNT", 10):
+        with mock.patch.multiple(config, MIN_TRACK_FRAMES_TO_COUNT=10, MIN_MEAN_CONFIDENCE_TO_COUNT=0.6):
             result = compare_models.count(
                 compare_models.SavedDetections(path), self.LINES, self.LABELS)
         self.assertEqual(result["vehicle_counts"], {"Sedan": 1})

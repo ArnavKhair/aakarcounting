@@ -65,9 +65,22 @@ MIN_TRACK_FRAMES_TO_COUNT = 3
 # A counted crossing must have a mean confidence above this threshold across
 # its entire track life.  Fragmented tracks from ID churn (vehicle gets
 # occluded, tracker loses it, re-detects with a new ID) tend to have lower
-# average confidence than unbroken tracks.  On the ground-truth video, 0.60
-# reduced 616 raw crossings to 461 -- within 4 of the manual count of 465.
-MIN_MEAN_CONFIDENCE_TO_COUNT = 0.60
+# average confidence than unbroken tracks.
+#
+# This was 0.60 up to v1.3, because it brought the Ahmedabad clip to 461 against
+# a manual count of 465.  But 0.60 throws out ordinary cars: the model is torn
+# between Hatchback, Sedan and SUV, and none of them scores high.  The 465 looks
+# too low for that line; how it was counted is not recorded.
+# Vehicle by vehicle, against counts made by eye from tools/line_strips.py, at
+# INFERENCE_SIZE 1280:
+#
+#     clip (part counted by eye)       vehicles   found at 0.60   at 0.50
+#     Ahmedabad, first minute                99              68        94
+#     hiv00011 left, first 2 minutes         48              30        37
+#
+# At 0.50 the whole Ahmedabad clip comes to 544.  Of the vehicles that 0.60
+# leaves out, 60 picked at random were looked at, and all 60 were real.
+MIN_MEAN_CONFIDENCE_TO_COUNT = 0.50
 
 # Counting line height as a fraction of frame height.
 #

@@ -444,20 +444,17 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 # Keep the new run's tracker ids clear of the restored ones.
                 _reserve_tracker_ids(tracker, max(tracks.keys(), default=0) + 1)
 
-            # Seeking a compressed video lands on the nearest keyframe, not on
-            # the requested frame, so the decoder can end up somewhere else
-            # entirely. Read back where we actually are and continue from
-            # there -- a frame_num that disagrees with the decoder would
-            # mislabel every timestamp after it.
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
-            actual = int(cap.get(cv2.CAP_PROP_POS_FRAMES))
-            if actual != frame_num:
-                if status_callback:
-                    status_callback(
-                        f"[{model.name}] Seek landed on frame {actual}, "
-                        f"expected {frame_num}"
-                    )
-                frame_num = actual
+            # Play up to the frame instead of jumping to it. In recordings with
+            # uneven frame times, as CCTV often has, OpenCV's jump lands several
+            # frames off and still reports the frame that was asked for. This
+            # takes under a minute even near the end of a 15-minute 2880x1620
+            # video. When it is stopped again here, the loop below saves the
+            # same position.
+            if status_callback:
+                status_callback(f"[{model.name}] Going back to where the video was stopped...")
+            for _ in range(frame_num):
+                if (stop_event and stop_event.is_set()) or not cap.grab():
+                    break
 
             if status_callback:
                 status_callback(f"[{model.name}] Resumed from frame {frame_num}")

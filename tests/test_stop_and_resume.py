@@ -4,6 +4,7 @@ import time
 import unittest
 import warnings
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -13,6 +14,7 @@ from core.base import BaseModel
 
 FRAMES = 60
 LINE = [((160, 0), (160, 240))]
+REAL_CAPTURE = cv2.VideoCapture
 
 
 class OneCar(BaseModel):
@@ -34,7 +36,30 @@ class OneCar(BaseModel):
         # the detection that belongs to the frame it is on.
         n = int(round(frame[:, :, 0].mean() / 4))
         x = 20 + n * 4
-        return [self.make_detection((x, 100, x + 60, 140), 0.9 if n < 25 else 0.5, "Sedan")]
+        return [self.make_detection((x, 100, x + 60, 140), 0.9 if n < 25 else 0.45, "Sedan")]
+
+
+class JumpsToTheWrongFrame:
+    """OpenCV on a recording with uneven frame times: a jump lands a few frames
+    off, and it still reports the frame that was asked for."""
+
+    def __init__(self, path):
+        self._cap = REAL_CAPTURE(path)
+        self._asked = None
+
+    def set(self, prop, value):
+        if prop == cv2.CAP_PROP_POS_FRAMES:
+            self._asked = value
+            value = max(0, value - 6)
+        return self._cap.set(prop, value)
+
+    def get(self, prop):
+        if prop == cv2.CAP_PROP_POS_FRAMES and self._asked is not None:
+            return self._asked
+        return self._cap.get(prop)
+
+    def __getattr__(self, name):
+        return getattr(self._cap, name)
 
 
 class StopAndResumeTest(unittest.TestCase):
@@ -70,6 +95,21 @@ class StopAndResumeTest(unittest.TestCase):
                 for key in ("road_counts", "total_detections", "tracks_seen_anywhere"):
                     self.assertEqual(resumed[key], expected[key], key)
                 self.assertEqual(state, {})
+
+    def test_carries_on_from_the_very_next_frame(self):
+        stop, seen = threading.Event(), []
+
+        class Watches(OneCar):
+            def detect(self, frame):
+                seen.append(int(round(frame[:, :, 0].mean() / 4)))
+                return super().detect(frame)
+
+        self.run_video("stopped", stop_event=stop,
+                       progress_callback=lambda n, total: n >= 30 and stop.set())
+        with mock.patch.object(processor.cv2, "VideoCapture", JumpsToTheWrongFrame):
+            processor.run_single_model(Watches(), self.video, str(self.dir / "stopped"),
+                                       counting_lines=LINE, road_labels=["Road"], resume_frame=30)
+        self.assertEqual(seen, list(range(30, FRAMES)))
 
     def test_elapsed_time_counts_processing_only(self):
         stop, pause, resume, state = (threading.Event(), threading.Event(), threading.Event(), {})
