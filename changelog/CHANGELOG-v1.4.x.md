@@ -19,6 +19,7 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 ### Fixed
 
 - Fast vehicles that come into the picture just before the line are now counted. The software was already following them, but only noticed them after they had crossed. This also makes the count depend less on exactly where the line is drawn.
+- Trucks coming towards the camera are no longer counted as buses because of how they look from far away. The software now gives more weight to what a vehicle looks like up close, which also corrects some trucks counted as LCVs and some autos counted as two-wheelers.
 
 ### What's removed
 

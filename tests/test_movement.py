@@ -144,6 +144,15 @@ class MovementTest(unittest.TestCase):
         result, _ = self.run_scene(parked, driving_in)
         self.assertEqual(result["total_crossings"], 1)
 
+    def test_the_label_from_close_by_outweighs_the_one_from_far_away(self):
+        def coming_closer(n):
+            size = 1 + 0.06 * n
+            return ("Sedan" if n < 18 else "Truck", box(40 + 6 * n, w=48 * size, h=36 * size)) if n < 36 else None
+
+        result, _ = self.run_scene(coming_closer)
+        self.assertEqual(result["tracks_seen_anywhere"], 1)
+        self.assertEqual(result["road_counts"]["Road"]["by_type"], {"Truck": 1})
+
     def test_a_vehicle_lost_before_the_line_that_never_crosses_is_not_counted(self):
         result, _ = self.run_scene(
             parked, lambda n: ("Sedan", box(min(60 + 5 * n, 140))) if not 10 <= n < 17 else None)
