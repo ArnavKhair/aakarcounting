@@ -33,3 +33,6 @@ vcai_uploads_*/
 
 # Annotation debug snapshots
 debug/
+
+# Manual counts, which are Aakar's own data. Not interface/results/.
+/results/
