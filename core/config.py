@@ -123,6 +123,27 @@ SAME_VEHICLE_OVERLAP = 0.3
 SAME_VEHICLE_SECONDS = 1
 SAME_VEHICLE_SHARE = 0.5
 
+# A vehicle hidden behind a truck as it crosses is first seen just past the line. It
+# counts too (HiddenCrossings in processor.py) if it is first seen within
+# HIDDEN_DISTANCE of the line, then gets HIDDEN_MOVE further from it, both as a
+# multiple of its own size. The road must have had HIDDEN_MIN_CROSSINGS crossings, a
+# share of HIDDEN_ONE_WAY of them in that direction. A box that overlaps a vehicle
+# already followed by more than HIDDEN_OVERLAP is not a new vehicle, and nor is one
+# found where a vehicle that crossed was lost in the last HIDDEN_SECONDS.
+#
+# Checked without a manual count: a queue should give nearly the same total wherever
+# the line is drawn across it. On the right road of hiv00011, six lines gave 58 to 90
+# before. The pictures of those this added showed vehicles coming out from behind
+# trucks, and a few counted twice when HIDDEN_DISTANCE was 1 or HIDDEN_SECONDS was 3.
+# Where traffic flows freely it changes next to nothing.
+HIDDEN_DISTANCE = 0.5
+HIDDEN_MOVE = 0.5
+HIDDEN_OVERLAP = 0.5
+HIDDEN_SECONDS = 10
+HIDDEN_START_SECONDS = 2
+HIDDEN_MIN_CROSSINGS = 5
+HIDDEN_ONE_WAY = 0.85
+
 # Counting line height as a fraction of frame height.
 #
 # THIS IS CAMERA-SPECIFIC AND MUST BE SET PER SITE. Since counting is defined

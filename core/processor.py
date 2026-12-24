@@ -150,6 +150,129 @@ class CountingLine(sv.LineZone):
         pass
 
 
+class HiddenCrossings:
+    """Vehicles that crossed a line while hidden behind another one.
+
+    In a queue, a truck hides the vehicles behind it as they reach the line, and
+    they are first seen just past it. The line only counts what it has seen on
+    both sides. So a vehicle also counts if it is first seen just past the line,
+    then drives on, away from it, on a road where nearly everyone goes that way.
+
+    It does not count if it is a new box on a vehicle that is already followed,
+    or if a vehicle that crossed was lost from sight at the same spot.
+    """
+
+    def __init__(self, state: dict | None = None):
+        state = state or {}
+        # line -> crossings that ended on the one side, and on the other
+        self.ways = {int(k): list(v) for k, v in state.get("ways", {}).items()}
+        # line -> the tracks whose vehicle has been over it
+        self.over = defaultdict(set, {int(k): set(v) for k, v in state.get("over", {}).items()})
+        # track -> [last frame, box], for the tracks of the last few seconds
+        self.last_seen = {int(k): v for k, v in state.get("last_seen", {}).items()}
+        # (track, line) -> how it was first seen past the line. Not kept: after a
+        # restart the tracker gives everything on the road a new id.
+        self.waiting = {}
+        self.began = None
+
+    def state(self) -> dict:
+        return {"ways": self.ways, "over": {k: sorted(v) for k, v in self.over.items()},
+                "last_seen": self.last_seen}
+
+    @staticmethod
+    def _place(line, box) -> tuple[float, float]:
+        """How far the middle of the box is from the line, with a sign for the
+        side, and where along the line that is: 0 at its start, 1 at its end."""
+        start, end = line.vector.start, line.vector.end
+        dx, dy = end.x - start.x, end.y - start.y
+        length = math.hypot(dx, dy) or 1.0
+        x, y = (box[0] + box[2]) / 2 - start.x, (box[1] + box[3]) / 2 - start.y
+        return (y * dx - x * dy) / length, (x * dx + y * dy) / length ** 2
+
+    def _way(self, line_index: int) -> int:
+        """The side nearly everyone ends up on, or 0 if there is none yet."""
+        a, b = self.ways.get(line_index, (0, 0))
+        if a + b < config.HIDDEN_MIN_CROSSINGS or max(a, b) < config.HIDDEN_ONE_WAY * (a + b):
+            return 0
+        return 1 if a > b else -1
+
+    def update(self, frame_num: int, fps: float, detections, crossed: dict,
+               lines: list, first_seen) -> list[tuple[int, int]]:
+        """Take in one frame. crossed is the line each track crossed in it, and
+        first_seen says whether a track is new. Returns (track, line) for each
+        vehicle that turns out to have crossed unseen."""
+        if self.began is None:
+            self.began = frame_num
+        boxes = {int(t): [float(v) for v in b]
+                 for t, b in zip(detections.tracker_id, detections.xyxy)}
+        for track, line_index in crossed.items():
+            # Only the first time: one that waits on the line shakes across it.
+            if track not in self.over[line_index]:
+                side = self._place(lines[line_index], boxes[track])[0]
+                self.ways.setdefault(line_index, [0, 0])[0 if side > 0 else 1] += 1
+                self.over[line_index].add(track)
+            for index in range(len(lines)):
+                self.waiting.pop((track, index), None)
+
+        new = [t for t in boxes if first_seen(t) and t not in crossed]
+        for track in new:
+            self._first_sight(track, frame_num, fps, boxes, new, lines)
+
+        found = []
+        for (track, index), seen in list(self.waiting.items()):
+            if track not in boxes:
+                continue
+            distance = self._place(lines[index], boxes[track])[0] * seen["side"]
+            if (distance - seen["distance"] < config.HIDDEN_MOVE * seen["size"]
+                    or self._way(index) != seen["side"]):
+                continue
+            del self.waiting[track, index]
+            # Lost where this one was found: the same vehicle under a new id.
+            known = any(t in self.over[index]
+                        and self.last_seen.get(t, (0,))[0] <= seen["frame"] + 2
+                        for t in seen["lost_here"])
+            if known or seen["counts"]:
+                self.over[index].add(track)
+            if seen["counts"] and not known:
+                found.append((track, index))
+                for other in range(len(lines)):
+                    self.waiting.pop((track, other), None)
+
+        for track, box in boxes.items():
+            self.last_seen[track] = [frame_num, box]
+        oldest = frame_num - config.HIDDEN_SECONDS * fps
+        needed = {t for seen in self.waiting.values() for t in seen["lost_here"]}
+        self.last_seen = {t: v for t, v in self.last_seen.items()
+                          if v[0] >= oldest or t in needed}
+        return found
+
+    def _first_sight(self, track, frame_num, fps, boxes, new, lines):
+        box = boxes[track]
+        size = math.dist(box[:2], box[2:])
+        others = [b for t, b in boxes.items() if t not in new]
+        if others and box_iou_batch(np.array([box]), np.array(others)).max() > config.HIDDEN_OVERLAP:
+            return
+        near = [i for i, line in enumerate(lines)
+                if 0 <= self._place(line, box)[1] <= 1
+                and 0 < abs(self._place(line, box)[0]) <= config.HIDDEN_DISTANCE * size]
+        if not near:
+            return
+        middle = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        lost_here = [
+            t for t, (last, b) in self.last_seen.items()
+            if frame_num - last <= config.HIDDEN_SECONDS * fps
+            and math.dist(middle, ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) <= size
+        ]
+        for index in near:
+            distance = self._place(lines[index], box)[0]
+            self.waiting[track, index] = {
+                "frame": frame_num, "side": 1 if distance > 0 else -1,
+                "distance": abs(distance), "size": size, "lost_here": lost_here,
+                # Everything on the road is new when the video starts.
+                "counts": frame_num - self.began >= config.HIDDEN_START_SECONDS * fps,
+            }
+
+
 class ClassIndex:
     """Two-way map between class names and the integer ids supervision needs.
 
@@ -251,7 +374,8 @@ def fingerprint_mismatch(checkpoint: dict, fingerprint: dict,
 def _save_checkpoint(output_dir: str, frame_num: int, crossing_events: list,
                      counted_crossings: set, tracks: dict, total_detections: int,
                      total_frames: int = 0, fingerprint: dict | None = None,
-                     elapsed_seconds: float = 0.0, overlaps: dict | None = None):
+                     elapsed_seconds: float = 0.0, overlaps: dict | None = None,
+                     hidden: HiddenCrossings | None = None):
     """Write processing state to disk for crash recovery.
 
     The write is atomic: state goes to a temp file, is flushed to the platter,
@@ -284,6 +408,7 @@ def _save_checkpoint(output_dir: str, frame_num: int, crossing_events: list,
             for tid, rec in tracks.items()
         },
         "overlaps": [[a, b, n] for (a, b), n in (overlaps or {}).items()],
+        "hidden": hidden.state() if hidden else {},
         "total_detections": total_detections,
         "fingerprint": fingerprint or {},
     }
@@ -353,7 +478,8 @@ def _read_checkpoint_file(path: str) -> dict | None:
             tuple(c) for c in data.get("counted_crossings", [])
         )
         data["overlaps"] = Counter({(a, b): n for a, b, n in data.get("overlaps", [])})
-    except (KeyError, TypeError, ValueError):
+        data["hidden"] = HiddenCrossings(data.get("hidden"))
+    except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
     return data
@@ -504,6 +630,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     crossing_events = []   # one entry per line crossing, class resolved at the end
     counted_crossings: set[tuple[int, int]] = set()  # (tracker_id, line_zone_index) — dedup
     overlaps = Counter()   # (tracker_id, tracker_id) -> frames their boxes overlapped
+    hidden = HiddenCrossings()
     total_detections = 0
     frame_num = 0
     elapsed_before = 0.0   # time an earlier, stopped run already spent
@@ -522,6 +649,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
             counted_crossings = checkpoint["counted_crossings"]
             tracks = defaultdict(TrackRecord, checkpoint["tracks"])
             overlaps = checkpoint["overlaps"]
+            hidden = checkpoint["hidden"]
             total_detections = checkpoint["total_detections"]
             frame_num = checkpoint["frame_num"]
             elapsed_before = checkpoint.get("elapsed_seconds", 0.0)
@@ -531,6 +659,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 smoother = live_state["smoother"]
                 class_index = live_state["class_index"]
                 line_zones = live_state["line_zones"]
+                hidden = live_state["hidden"]
             else:
                 # Keep the new run's tracker ids clear of the restored ones.
                 _reserve_tracker_ids(tracker, max(tracks.keys(), default=0) + 1)
@@ -566,7 +695,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                                counted_crossings, tracks, total_detections,
                                total_frames=total_frames, fingerprint=fingerprint,
                                elapsed_seconds=time.time() - start_time,
-                               overlaps=overlaps)
+                               overlaps=overlaps, hidden=hidden)
                 break
 
             if pause_event is not None and pause_event.is_set():
@@ -578,7 +707,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                                counted_crossings, tracks, total_detections,
                                total_frames=total_frames, fingerprint=fingerprint,
                                elapsed_seconds=time.time() - start_time,
-                               overlaps=overlaps)
+                               overlaps=overlaps, hidden=hidden)
                 if checkpoint_callback:
                     checkpoint_callback(frame_num, total_frames)
                 if pause_callback:
@@ -655,6 +784,14 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                     newly_crossed = c_crossed & (detection_zone_index == -1)
                     detection_zone_index[newly_crossed] = zone_idx
                     any_crossed |= c_crossed
+
+                crossed = {int(sv_detections.tracker_id[i]): int(detection_zone_index[i])
+                           for i in np.flatnonzero(any_crossed)}
+                for tracker_id, zone_idx in hidden.update(
+                        frame_num, fps, sv_detections, crossed, line_zones,
+                        lambda t: t not in tracks):
+                    i = int(np.flatnonzero(sv_detections.tracker_id == tracker_id)[0])
+                    any_crossed[i], detection_zone_index[i] = True, zone_idx
 
                 for i in range(len(sv_detections)):
                     tracker_id = int(sv_detections.tracker_id[i])
@@ -736,7 +873,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                                counted_crossings, tracks, total_detections,
                                total_frames=total_frames, fingerprint=fingerprint,
                                elapsed_seconds=time.time() - start_time,
-                               overlaps=overlaps)
+                               overlaps=overlaps, hidden=hidden)
                 if checkpoint_callback:
                     checkpoint_callback(frame_num, total_frames)
                 # Push the detection log to disk alongside the checkpoint, so
@@ -762,7 +899,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
         live_state.clear()
         if partial:
             live_state.update(frame_num=frame_num, tracker=tracker, smoother=smoother,
-                              class_index=class_index, line_zones=line_zones)
+                              class_index=class_index, line_zones=line_zones,
+                              hidden=hidden)
 
     result = _summarise(model, tracks, crossing_events, overlaps, frame_num, fps,
                         total_detections, elapsed, line_zones, partial,

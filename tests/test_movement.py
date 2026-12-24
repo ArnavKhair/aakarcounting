@@ -74,6 +74,22 @@ def parked(n):
     return "Sedan", box(50, 30, 60, 40)
 
 
+def traffic(start, y=50, way=1):
+    """A car that drives over the line, eight frames behind the one before."""
+    def car(n):
+        x = 160 + way * (8 * (n - 8 * start) - 110)
+        return ("Sedan", box(x, y, 40, 30)) if 8 * start <= n and 0 < x < 320 else None
+    return car
+
+
+ONE_WAY = [traffic(i) for i in range(6)]
+
+
+def from_behind_a_truck(n):
+    """First seen just past the line, and then drives on."""
+    return ("Sedan", box(175 + 4 * (n - 60), 170)) if 60 <= n < 90 else None
+
+
 class MovementTest(unittest.TestCase):
     def setUp(self):
         warnings.simplefilter("ignore")
@@ -143,6 +159,52 @@ class MovementTest(unittest.TestCase):
 
         result, _ = self.run_scene(parked, driving_in)
         self.assertEqual(result["total_crossings"], 1)
+
+    def test_a_vehicle_hidden_as_it_crosses_is_counted_when_it_comes_out(self):
+        result, _ = self.run_scene(*ONE_WAY, from_behind_a_truck)
+        self.assertEqual(result["total_crossings"], 7)
+
+    def test_a_vehicle_that_appears_past_the_line_and_stays_is_not_counted(self):
+        result, _ = self.run_scene(
+            *ONE_WAY, lambda n: ("Sedan", box(175, 170)) if n >= 60 else None)
+        self.assertEqual(result["total_crossings"], 6)
+
+    def test_appearing_by_the_line_is_not_enough_on_a_two_way_road(self):
+        back = [traffic(i, y=100, way=-1) for i in range(6)]
+        result, _ = self.run_scene(*ONE_WAY, *back, from_behind_a_truck)
+        self.assertEqual(result["total_crossings"], 12)
+
+    def test_a_vehicle_lost_after_it_crossed_is_not_counted_again(self):
+        # Long enough for the tracker to give it a new id. The parked car
+        # matters: the tracker's clock stands still when nothing is in view.
+        beside = lambda n: ("Sedan", box(30, 215, 40, 30))
+        def hidden_past_the_line(n):
+            if n < 60:
+                return "Sedan", box(min(100 + 2 * n, 175), 170)
+            return ("Sedan", box(175 + 4 * (n - 150), 170)) if 150 <= n < 180 else None
+
+        result, _ = self.run_scene(*ONE_WAY, beside, hidden_past_the_line, frames=190)
+        self.assertEqual(result["tracks_seen_anywhere"], 9)
+        self.assertEqual(result["total_crossings"], 7)
+
+    def test_a_second_box_on_a_followed_vehicle_is_not_a_hidden_one(self):
+        # It was there when the video started, so it never crossed.
+        there = lambda n: ("Sedan", box(185 + 4 * max(0, n - 60), 170)) if n < 90 else None
+        result, _ = self.run_scene(*ONE_WAY, there, from_behind_a_truck)
+        self.assertEqual(result["tracks_seen_anywhere"], 8)
+        self.assertEqual(result["total_crossings"], 6)
+
+    def test_stopping_does_not_lose_or_repeat_hidden_vehicles(self):
+        things = [*ONE_WAY, from_behind_a_truck]
+        state = self.stop_at(65, *things)
+        result, _ = self.run_scene(*things, out="stopped", live_state=state, resume_frame=65)
+        self.assertEqual(result["total_crossings"], 7)
+
+        # From the file, everything on the road gets a new id.
+        crossed = lambda n: ("Sedan", box(100 + (n if n < 75 else 75 + 4 * (n - 75)), 170)) if n < 110 else None
+        self.stop_at(70, *ONE_WAY, crossed)
+        result, _ = self.run_scene(*ONE_WAY, crossed, frames=120, out="stopped", resume_frame=70)
+        self.assertEqual(result["total_crossings"], 7)
 
     def test_the_label_from_close_by_outweighs_the_one_from_far_away(self):
         def coming_closer(n):
