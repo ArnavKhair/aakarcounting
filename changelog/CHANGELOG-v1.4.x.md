@@ -10,6 +10,22 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- None
+
+### Fixed
+
+- Fast vehicles that come into the picture just before the line are now counted. The software was already following them, but only noticed them after they had crossed. This also makes the count depend less on exactly where the line is drawn.
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.2
 
 ### What's added

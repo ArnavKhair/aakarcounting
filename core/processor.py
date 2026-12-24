@@ -24,6 +24,9 @@ import cv2
 import numpy as np
 import supervision as sv
 
+from supervision.detection.utils.iou_and_nms import box_iou_batch
+from supervision.tracker.byte_tracker import matching
+
 from core import config, overlay, taxonomy
 from core.base import BaseModel
 from core.feed import FrameFeed
@@ -97,6 +100,33 @@ class TrackRecord:
         """Whether it stayed where it was long after it "crossed" the line."""
         return (not self.has_moved
                 and (self.last_frame - crossed_at) / fps >= config.STILL_SECONDS)
+
+
+class Tracker(sv.ByteTrack):
+    """ByteTrack that gives every box the id of the track it was matched to.
+
+    supervision's own matches the boxes to the tracks a second time to hand the
+    ids out, and leaves a box without one if it overlaps the track's own idea of
+    where the vehicle is by less than half. That idea trails behind a vehicle
+    that has just come into view at speed, so it was followed for up to a second
+    without the rest of the software hearing of it, often until it was past the
+    line.
+    """
+
+    def update_with_detections(self, detections: sv.Detections) -> sv.Detections:
+        boxes = np.hstack((detections.xyxy, detections.confidence[:, np.newaxis]))
+        tracks = self.update_with_tensors(tensors=boxes)
+        found = detections.select(slice(None))
+        found.tracker_id = np.full(len(detections), -1, dtype=int)
+        if tracks and len(detections):
+            distance = 1 - box_iou_batch(boxes[:, :4], np.asarray([t.tlbr for t in tracks]))
+            # Every track handed back was matched to one box of this frame, and
+            # took over its score. Overlap only decides between equal scores.
+            other = boxes[:, 4][:, np.newaxis] != np.asarray([t.score for t in tracks])
+            distance[other] = 9
+            for box, track in matching.linear_assignment(distance, 1.5)[0]:
+                found.tracker_id[box] = int(tracks[track].external_track_id)
+        return found.select(found.tracker_id != -1)
 
 
 class CountingLine(sv.LineZone):
@@ -428,7 +458,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     fingerprint = build_fingerprint(video_path, fps, counting_lines, road_labels)
 
-    tracker = sv.ByteTrack(
+    tracker = Tracker(
         frame_rate=fps,
         track_activation_threshold=config.TRACK_ACTIVATION_THRESHOLD,
         minimum_matching_threshold=config.MINIMUM_MATCHING_THRESHOLD,

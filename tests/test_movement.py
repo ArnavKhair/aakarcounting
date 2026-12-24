@@ -134,6 +134,16 @@ class MovementTest(unittest.TestCase):
         self.assertEqual(result["tracks_seen_anywhere"], 2)
         self.assertEqual(result["total_crossings"], 1)
 
+    def test_a_vehicle_that_comes_into_view_at_speed_is_counted(self):
+        # It drives in over the edge of the picture, so its box grows as well as
+        # moves, and the tracker's own idea of where it is trails far behind.
+        def driving_in(n):
+            left, right = 30 * (n - 10) - 60, 30 * (n - 10) + 20
+            return ("Sedan", (max(left, 0), 90, min(right, 320), 150)) if 10 <= n < 21 else None
+
+        result, _ = self.run_scene(parked, driving_in)
+        self.assertEqual(result["total_crossings"], 1)
+
     def test_a_vehicle_lost_before_the_line_that_never_crosses_is_not_counted(self):
         result, _ = self.run_scene(
             parked, lambda n: ("Sedan", box(min(60 + 5 * n, 140))) if not 10 <= n < 17 else None)
