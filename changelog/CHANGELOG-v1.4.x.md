@@ -10,7 +10,7 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
-## Unreleased
+## v1.4.1
 
 ### What's added
 
