@@ -20,6 +20,7 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 - Fast vehicles that come into the picture just before the line are now counted. The software was already following them, but only noticed them after they had crossed. This also makes the count depend less on exactly where the line is drawn.
 - In slow, heavy traffic, vehicles that cross the line while hidden behind a truck or bus are now counted as soon as they come into view just past it. They used to be missed. This works on roads where nearly everyone crosses the line in the same direction.
+- A few more vehicles are counted that the software saw but was not sure enough about, such as half-hidden cars, tankers and small goods vehicles.
 - Trucks coming towards the camera are no longer counted as buses because of how they look from far away. The software now gives more weight to what a vehicle looks like up close, which also corrects some trucks counted as LCVs and some autos counted as two-wheelers.
 
 ### What's removed

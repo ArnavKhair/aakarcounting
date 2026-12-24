@@ -85,7 +85,12 @@ MIN_TRACK_FRAMES_TO_COUNT = 3
 # buses and two-wheelers, and none for autos or LCVs. On those four rows, 0.45
 # counts 463 and 0.50 counts 447. The app's total for the clip is higher because
 # it has autos and LCVs in it.
-MIN_MEAN_CONFIDENCE_TO_COUNT = 0.45
+#
+# v1.4.2 used 0.45. 0.40 counts 13 more on HC00011, hiv00011 and the
+# Ahmedabad clip together: 12 are real vehicles in the footage, often half hidden or
+# of an unusual shape, and 1 is a second box on an auto. Below 0.40 the pictures no
+# longer show clearly what was seen.
+MIN_MEAN_CONFIDENCE_TO_COUNT = 0.40
 
 # How far something must get from where it was first seen, as a multiple of its own
 # size (corner to corner), before it is taken to have moved. Until then it has no
