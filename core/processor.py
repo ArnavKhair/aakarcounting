@@ -99,6 +99,20 @@ class TrackRecord:
                 and (self.last_frame - crossed_at) / fps >= config.STILL_SECONDS)
 
 
+class CountingLine(sv.LineZone):
+    """A line that remembers which side of it every vehicle was last seen on.
+
+    supervision's own forgets a vehicle that is missing for two frames. The
+    tracker often loses fast vehicles close to the camera for longer than that,
+    and finds them again, with the same id, on the other side. Their crossing
+    was then never counted. An id is never given to a second vehicle, so
+    remembering does not mix two up.
+    """
+
+    def _evict_stale_crossing_history(self, current_keys):
+        pass
+
+
 class ClassIndex:
     """Two-way map between class names and the integer ids supervision needs.
 
@@ -425,7 +439,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     class_index = ClassIndex()
 
     # Built from the first decoded frame.
-    line_zones = []  # list of sv.LineZone
+    line_zones = []  # list of CountingLine
     line_y = None  # fallback horizontal line y
     use_custom_lines = counting_lines is not None and len(counting_lines) > 0
 
@@ -563,9 +577,9 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
             if not line_zones:
                 height, width = frame.shape[:2]
                 if use_custom_lines:
-                    # Create LineZone objects from user-drawn lines
+                    # The lines the user drew
                     for (start_pt, end_pt) in counting_lines:
-                        line_zones.append(sv.LineZone(
+                        line_zones.append(CountingLine(
                             start=sv.Point(x=start_pt[0], y=start_pt[1]),
                             end=sv.Point(x=end_pt[0], y=end_pt[1]),
                             triggering_anchors=(sv.Position.CENTER,),
@@ -574,7 +588,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 else:
                     # Fallback: default horizontal line
                     line_y = int(height * config.LINE_POSITION)
-                    line_zones = [sv.LineZone(
+                    line_zones = [CountingLine(
                         start=sv.Point(x=0, y=line_y),
                         end=sv.Point(x=width, y=line_y),
                         triggering_anchors=(sv.Position.CENTER,),

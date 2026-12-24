@@ -10,6 +10,23 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- None
+
+### Fixed
+
+- Fast vehicles close to the camera were often not counted, mostly two-wheelers. The software lost sight of them for a moment as they crossed the line, and had forgotten which side they came from when it found them again. It now remembers.
+- More ordinary cars are counted. Some were still left out because the software could not decide whether they were a hatchback, a sedan or an SUV. Totals will usually be a little higher than with v1.4.1.
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.1
 
 ### What's added

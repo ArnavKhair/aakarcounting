@@ -67,20 +67,25 @@ MIN_TRACK_FRAMES_TO_COUNT = 3
 # occluded, tracker loses it, re-detects with a new ID) tend to have lower
 # average confidence than unbroken tracks.
 #
-# This was 0.60 up to v1.3, because it brought the Ahmedabad clip to 461 against
-# a manual count of 465.  But 0.60 throws out ordinary cars: the model is torn
-# between Hatchback, Sedan and SUV, and none of them scores high.  The 465 looks
-# too low for that line; how it was counted is not recorded.
+# This was 0.60 up to v1.3 and 0.50 in v1.4.0. Both throw out ordinary cars: the
+# model is torn between Hatchback, Sedan and SUV, and none of them scores high.
 # Vehicle by vehicle, against counts made by eye from tools/line_strips.py, at
 # INFERENCE_SIZE 1280:
 #
-#     clip (part counted by eye)       vehicles   found at 0.60   at 0.50
-#     Ahmedabad, first minute                99              68        94
-#     hiv00011 left, first 2 minutes         48              30        37
+#     clip (part counted by eye)       vehicles   found at 0.50   at 0.45
+#     HC00011, first 5 minutes              379             362       369
+#     Ahmedabad, first minute                99              94        96
+#     hiv00011 left, first 2 minutes         48              38        39
 #
-# At 0.50 the whole Ahmedabad clip comes to 544.  Of the vehicles that 0.60
-# leaves out, 60 picked at random were looked at, and all 60 were real.
-MIN_MEAN_CONFIDENCE_TO_COUNT = 0.50
+# In the first five minutes of those clips, 0.45 counts 38 crossings that 0.50
+# leaves out. All were looked at: 35 were real vehicles, 2 were second counts of
+# one, and 1 could not be seen. At 0.60, Ahmedabad found 68 of 99.
+#
+# The manual count of 465 for the whole Ahmedabad clip has rows for cars, trucks,
+# buses and two-wheelers, and none for autos or LCVs. On those four rows, 0.45
+# counts 463 and 0.50 counts 447. The app's total for the clip is higher because
+# it has autos and LCVs in it.
+MIN_MEAN_CONFIDENCE_TO_COUNT = 0.45
 
 # How far something must get from where it was first seen, as a multiple of its own
 # size (corner to corner), before it is taken to have moved. Until then it has no

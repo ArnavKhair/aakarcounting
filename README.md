@@ -140,7 +140,7 @@ All settings in `core/config.py`:
 | `MAX_BOX_OVERLAP` | 0.7 | Boxes that overlap more than this are taken for one vehicle |
 | `MAX_HEAVY_OVERLAP` | 0.3 | The same for two boxes that are both a truck, bus or LCV |
 | `MIN_TRACK_FRAMES_TO_COUNT` | 3 | Minimum track frames to count a crossing |
-| `MIN_MEAN_CONFIDENCE_TO_COUNT` | 0.50 | Minimum average confidence of a vehicle to count its crossing |
+| `MIN_MEAN_CONFIDENCE_TO_COUNT` | 0.45 | Minimum average confidence of a vehicle to count its crossing |
 | `MIN_MOVE` | 0.3 | How far something must go, in multiples of its own size, to count as having moved |
 | `STILL_SECONDS` | 5 | Something that is still in the same place this many seconds after crossing a line is not counted |
 | `SAME_VEHICLE_OVERLAP`, `SAME_VEHICLE_SECONDS`, `SAME_VEHICLE_SHARE` | 0.3, 1, 0.5 | How much, for how long and for what share of the time two boxes must overlap to count as one vehicle |

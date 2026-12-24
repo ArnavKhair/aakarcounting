@@ -69,6 +69,11 @@ def hut(n):
     return "Truck", box(160 + 6 * (-1) ** (n // 8))
 
 
+def parked(n):
+    """Beside the road, away from the line."""
+    return "Sedan", box(50, 30, 60, 40)
+
+
 class MovementTest(unittest.TestCase):
     def setUp(self):
         warnings.simplefilter("ignore")
@@ -119,6 +124,20 @@ class MovementTest(unittest.TestCase):
         result, _ = self.run_scene(
             lambda n: ("Sedan", box(155 if n < 80 else 155 + 10 * (n - 79))) if n < 82 else None)
         self.assertEqual(result["total_crossings"], 1)
+
+    def test_a_vehicle_lost_for_a_moment_as_it_crosses_is_counted(self):
+        # The tracker loses fast vehicles close to the camera, and finds them
+        # again as the same one when they are already over the line. The parked
+        # car matters: the line is only looked at when something is in view.
+        result, _ = self.run_scene(
+            parked, lambda n: ("Sedan", box(60 + 5 * n)) if not 17 <= n < 24 else None)
+        self.assertEqual(result["tracks_seen_anywhere"], 2)
+        self.assertEqual(result["total_crossings"], 1)
+
+    def test_a_vehicle_lost_before_the_line_that_never_crosses_is_not_counted(self):
+        result, _ = self.run_scene(
+            parked, lambda n: ("Sedan", box(min(60 + 5 * n, 140))) if not 10 <= n < 17 else None)
+        self.assertEqual(result["total_crossings"], 0)
 
     def test_crossing_and_then_parking_counts_once_and_stays_shown(self):
         result, drawn = self.run_scene(lambda n: ("Sedan", box(min(60 + 5 * n, 200))))
