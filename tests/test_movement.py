@@ -1,0 +1,187 @@
+"""Things that never move are not traffic, and one vehicle counts once."""
+import json
+import tempfile
+import threading
+import unittest
+import warnings
+from pathlib import Path
+from unittest import mock
+
+import cv2
+import numpy as np
+
+from core import config, processor
+from core.base import BaseModel
+
+FPS = 10
+LINE = [((160, 0), (160, 240))]
+
+
+class NumberedVideo:
+    """Frames that carry their own number, so no video file is needed."""
+
+    def __init__(self, frames):
+        self.frames, self.n = frames, 0
+
+    def isOpened(self):
+        return True
+
+    def get(self, what):
+        return {cv2.CAP_PROP_FPS: FPS, cv2.CAP_PROP_FRAME_COUNT: self.frames}.get(what, 0)
+
+    def grab(self):
+        self.n += 1
+        return self.n <= self.frames
+
+    def read(self):
+        frame = np.zeros((240, 320, 3), np.uint8)
+        frame[0, 0, :2] = divmod(self.n, 256)
+        return self.grab(), frame
+
+    def release(self):
+        pass
+
+
+class Scene(BaseModel):
+    """Each thing is a function: frame number -> (class, box), or None."""
+
+    name = "fake"
+    native_classes = ["Sedan", "Truck"]
+
+    def __init__(self, *things):
+        self.things = things
+
+    def load(self):
+        pass
+
+    def detect(self, frame):
+        n = int(frame[0, 0, 0]) * 256 + int(frame[0, 0, 1])
+        seen = [thing(n) for thing in self.things]
+        return [self.make_detection(s[1], 0.9, s[0]) for s in seen if s]
+
+
+def box(cx, cy=120, w=80, h=60):
+    return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+
+
+def hut(n):
+    """Stands on the line. Its box shakes from one side of it to the other."""
+    return "Truck", box(160 + 6 * (-1) ** (n // 8))
+
+
+class MovementTest(unittest.TestCase):
+    def setUp(self):
+        warnings.simplefilter("ignore")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def run_scene(self, *things, frames=100, out="out", **kwargs):
+        """The result, and per frame how many boxes and which total were drawn."""
+        drawn = {}
+
+        def draw(frame, tracked, line_y, name, frame_num, total, counted=None, **more):
+            drawn[frame_num] = (len(tracked), counted, more["road_counts"])
+            return frame
+
+        with mock.patch.object(processor, "open_video", lambda path: NumberedVideo(frames)), \
+                mock.patch.object(processor.overlay, "draw", draw), \
+                mock.patch.object(config, "PREVIEW_FPS", FPS):
+            result = processor.run_single_model(
+                Scene(*things), "video", str(self.dir / out), counting_lines=LINE,
+                road_labels=["Road"], frame_callback=lambda *a: None, **kwargs)
+        return result, drawn
+
+    def reasons(self, result):
+        return [r["reason"] for r in result["rejected_crossings"]]
+
+    def test_a_hut_on_the_line_is_not_counted_or_shown(self):
+        result, drawn = self.run_scene(hut)
+        self.assertEqual(result["total_crossings"], 0)
+        self.assertEqual(self.reasons(result), ["did not move"])
+        self.assertEqual({boxes for boxes, _, _ in drawn.values()}, {0})
+        self.assertGreater(result["total_detections"], 90)   # still in detections.csv
+
+    def test_a_truck_seen_only_as_it_crosses_is_counted(self):
+        # Hidden before and after: it gets no further than the hut's box does.
+        result, _ = self.run_scene(
+            lambda n: ("Truck", box(150 + 2 * (n - 20))) if 20 <= n < 30 else None)
+        self.assertEqual(result["total_crossings"], 1)
+
+    def test_an_auto_hidden_while_it_waits_on_the_line_is_counted(self):
+        # Waits there for 3.5 seconds, and is not seen again when it drives off.
+        result, _ = self.run_scene(
+            lambda n: ("Truck", box(156 if n < 22 else 164)) if 20 <= n < 57 else None)
+        self.assertEqual(result["total_crossings"], 1)
+
+    def test_a_rider_lost_from_sight_while_setting_off_is_counted(self):
+        # Waits just before the line for eight seconds, then hidden as it goes.
+        result, _ = self.run_scene(
+            lambda n: ("Sedan", box(155 if n < 80 else 155 + 10 * (n - 79))) if n < 82 else None)
+        self.assertEqual(result["total_crossings"], 1)
+
+    def test_crossing_and_then_parking_counts_once_and_stays_shown(self):
+        result, drawn = self.run_scene(lambda n: ("Sedan", box(min(60 + 5 * n, 200))))
+        self.assertEqual(result["total_crossings"], 1)
+        self.assertEqual(drawn[99][:2], (1, 1))
+
+    def test_a_waiting_vehicle_is_shown_when_it_sets_off(self):
+        result, drawn = self.run_scene(lambda n: ("Sedan", box(60 + 5 * max(0, n - 60))))
+        self.assertEqual(result["total_crossings"], 1)
+        self.assertEqual(drawn[60][0], 0)
+        self.assertEqual(drawn[72][0], 1)
+
+    def test_several_boxes_on_one_car_count_once(self):
+        def car(dx, dy):
+            return lambda n: ("Sedan", box(60 + 2 * n + dx, 120 + dy, 120, 100))
+        result, _ = self.run_scene(car(0, 0), car(25, 10), car(5, -30))
+        self.assertEqual(result["total_crossings"], 1)
+        self.assertEqual(set(self.reasons(result)), {"same vehicle counted already"})
+
+    def test_two_cars_passing_each_other_count_twice(self):
+        result, _ = self.run_scene(lambda n: ("Sedan", box(40 + 3 * n, 110)),
+                                   lambda n: ("Sedan", box(300 - 3 * n, 130)))
+        self.assertEqual(result["total_crossings"], 2)
+
+    def test_the_preview_shows_the_same_totals_as_the_report(self):
+        result, drawn = self.run_scene(
+            hut, lambda n: ("Sedan", box(40 + 3 * n, 30, 60, 40)))
+        self.assertEqual(result["total_crossings"], 1)
+        self.assertEqual(drawn[99][1:], (1, {"Road": 1}))
+
+    def stop_at(self, frame, *things):
+        stop, state = threading.Event(), {}
+        first, _ = self.run_scene(
+            *things, out="stopped", live_state=state, stop_event=stop,
+            progress_callback=lambda n, total: n >= frame and stop.set())
+        self.assertTrue(first["partial"])
+        return state
+
+    def test_stopping_does_not_make_it_forget(self):
+        car = [lambda n: ("Sedan", box(60 + 2 * n, 60, 120, 100)),
+               lambda n: ("Sedan", box(85 + 2 * n, 70, 120, 100))]
+        low_hut = lambda n: ("Truck", box(160 + 6 * (-1) ** (n // 8), 200))
+        whole, _ = self.run_scene(*car, low_hut)
+        self.assertEqual(whole["total_crossings"], 1)
+        state = self.stop_at(85, *car, low_hut)
+        rest, _ = self.run_scene(*car, low_hut, out="stopped", live_state=state, resume_frame=85)
+        self.assertEqual(rest["road_counts"], whole["road_counts"])
+        self.assertEqual(self.reasons(rest), self.reasons(whole))
+
+    def test_carries_on_from_a_checkpoint_of_v1_4_0(self):
+        car = lambda n: ("Sedan", box(60 + 3 * n))
+        self.stop_at(60, car)
+        path = self.dir / "stopped" / "checkpoint.json"
+        saved = json.loads(path.read_text())
+        del saved["overlaps"]
+        for track in saved["tracks"].values():
+            for new in ("first_centre", "size_sum", "moved"):
+                del track[new]
+        path.write_text(json.dumps(saved))
+        result, _ = self.run_scene(car, out="stopped", resume_frame=60)
+        self.assertFalse(result["partial"])
+        self.assertEqual(result["total_crossings"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

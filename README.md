@@ -113,6 +113,13 @@ two_wheeler  three_wheeler  car  lcv  bus  truck  multi_axle  tractor  bicycle  
 
 Counting measures **vehicles that cross the line**, not vehicles present in the frame. A crossing only counts if its track was seen at least `MIN_TRACK_FRAMES_TO_COUNT` (3) frames, which filters out flicker and false positives.
 
+Two more things are left out:
+
+- **Things that do not move.** The detector takes some huts and stalls for trucks. Something that is still standing on the line `STILL_SECONDS` after it seemed to cross, and never went anywhere, is not counted. A vehicle that drives over the line and then parks counts once.
+- **The same vehicle a second time.** A large car close to the camera can get several boxes. If two boxes stay on top of each other, they count once.
+
+The live preview only draws a box around something once it has moved, so huts and vehicles that stay parked have no box. Every crossing that was left out is listed with its reason in `summary.json`, under `rejected_crossings`.
+
 ### Per-Road Counting
 
 Each road is annotated with:
@@ -134,6 +141,9 @@ All settings in `core/config.py`:
 | `MAX_HEAVY_OVERLAP` | 0.3 | The same for two boxes that are both a truck, bus or LCV |
 | `MIN_TRACK_FRAMES_TO_COUNT` | 3 | Minimum track frames to count a crossing |
 | `MIN_MEAN_CONFIDENCE_TO_COUNT` | 0.50 | Minimum average confidence of a vehicle to count its crossing |
+| `MIN_MOVE` | 0.3 | How far something must go, in multiples of its own size, to count as having moved |
+| `STILL_SECONDS` | 5 | Something that is still in the same place this many seconds after crossing a line is not counted |
+| `SAME_VEHICLE_OVERLAP`, `SAME_VEHICLE_SECONDS`, `SAME_VEHICLE_SHARE` | 0.3, 1, 0.5 | How much, for how long and for what share of the time two boxes must overlap to count as one vehicle |
 | `LINE_POSITION` | 0.35 | Fallback line position (fraction of frame height) |
 
 ## Output Files

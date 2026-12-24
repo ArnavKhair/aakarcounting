@@ -10,6 +10,25 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- None
+
+### Fixed
+
+- Huts and stalls are no longer shown as trucks in the live preview. A box now only appears once something has moved. Vehicles that stay parked the whole time have no box either, and a waiting vehicle gets one when it sets off.
+- Something that stands on a counting line without moving, such as a parked vehicle, is no longer counted when its box shakes across the line. This applies when it is still there five seconds later. A vehicle that drives over the line and then parks still counts once.
+- A large car close to the camera could be counted up to four times while it waited on a line, because it was detected as several cars on top of each other. It now counts once.
+- The totals in the live preview now follow the same rules as the report. Before, the preview also counted crossings that the report left out.
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.0
 
 ### What's added

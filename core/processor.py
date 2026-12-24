@@ -13,6 +13,7 @@ the shared canonical taxonomy (core.taxonomy).
 """
 import csv
 import json
+import math
 import os
 import shutil
 import time
@@ -49,14 +50,30 @@ class TrackRecord:
     confidence_sum: float = 0.0
     first_frame: int | None = None
     last_frame: int | None = None
+    first_centre: tuple[float, float] | None = None
+    size_sum: float = 0.0
+    # The furthest it has been from where it was first seen, as a multiple of
+    # its own size. Never goes down: what has moved once is not a hut.
+    moved: float = 0.0
 
-    def observe(self, frame_num: int, native_class: str, confidence: float):
+    def observe(self, frame_num: int, native_class: str, confidence: float, bbox):
         self.frames_seen += 1
         self.class_votes[native_class] += 1
         self.confidence_sum += confidence
         if self.first_frame is None:
             self.first_frame = frame_num
         self.last_frame = frame_num
+
+        x1, y1, x2, y2 = (float(v) for v in bbox)
+        centre = ((x1 + x2) / 2, (y1 + y2) / 2)
+        if self.first_centre is None:
+            self.first_centre = centre
+        self.size_sum += math.dist((x1, y1), (x2, y2))
+        # The average size, because one frame's box can shrink to a sliver
+        # behind a passing truck and make a small shake look like a long way.
+        size = self.size_sum / self.frames_seen
+        if size > 0:
+            self.moved = max(self.moved, math.dist(centre, self.first_centre) / size)
 
     @property
     def voted_class(self) -> str:
@@ -71,6 +88,15 @@ class TrackRecord:
     @property
     def mean_confidence(self) -> float:
         return self.confidence_sum / self.frames_seen if self.frames_seen else 0.0
+
+    @property
+    def has_moved(self) -> bool:
+        return self.moved >= config.MIN_MOVE
+
+    def still_there(self, crossed_at: int, fps: float) -> bool:
+        """Whether it stayed where it was long after it "crossed" the line."""
+        return (not self.has_moved
+                and (self.last_frame - crossed_at) / fps >= config.STILL_SECONDS)
 
 
 class ClassIndex:
@@ -174,7 +200,7 @@ def fingerprint_mismatch(checkpoint: dict, fingerprint: dict,
 def _save_checkpoint(output_dir: str, frame_num: int, crossing_events: list,
                      counted_crossings: set, tracks: dict, total_detections: int,
                      total_frames: int = 0, fingerprint: dict | None = None,
-                     elapsed_seconds: float = 0.0):
+                     elapsed_seconds: float = 0.0, overlaps: dict | None = None):
     """Write processing state to disk for crash recovery.
 
     The write is atomic: state goes to a temp file, is flushed to the platter,
@@ -200,9 +226,13 @@ def _save_checkpoint(output_dir: str, frame_num: int, crossing_events: list,
                 "confidence_sum": rec.confidence_sum,
                 "first_frame": rec.first_frame,
                 "last_frame": rec.last_frame,
+                "first_centre": rec.first_centre,
+                "size_sum": rec.size_sum,
+                "moved": rec.moved,
             }
             for tid, rec in tracks.items()
         },
+        "overlaps": [[a, b, n] for (a, b), n in (overlaps or {}).items()],
         "total_detections": total_detections,
         "fingerprint": fingerprint or {},
     }
@@ -258,13 +288,20 @@ def _read_checkpoint_file(path: str) -> dict | None:
                 confidence_sum=rec_data["confidence_sum"],
                 first_frame=rec_data.get("first_frame"),
                 last_frame=rec_data.get("last_frame"),
+                # A checkpoint from v1.4.0 does not say whether it moved. Count
+                # and show it, as v1.4.0 did.
+                size_sum=rec_data.get("size_sum", 0.0),
+                moved=rec_data.get("moved", config.MIN_MOVE),
             )
+            if rec_data.get("first_centre"):
+                rec.first_centre = tuple(rec_data["first_centre"])
             rec.class_votes = Counter(rec_data.get("class_votes", {}))
             tracks[int(tid_str)] = rec
         data["tracks"] = tracks
         data["counted_crossings"] = set(
             tuple(c) for c in data.get("counted_crossings", [])
         )
+        data["overlaps"] = Counter({(a, b): n for a, b, n in data.get("overlaps", [])})
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -415,6 +452,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     tracks: dict[int, TrackRecord] = defaultdict(TrackRecord)
     crossing_events = []   # one entry per line crossing, class resolved at the end
     counted_crossings: set[tuple[int, int]] = set()  # (tracker_id, line_zone_index) — dedup
+    overlaps = Counter()   # (tracker_id, tracker_id) -> frames their boxes overlapped
     total_detections = 0
     frame_num = 0
     elapsed_before = 0.0   # time an earlier, stopped run already spent
@@ -432,6 +470,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
             crossing_events = checkpoint["crossing_events"]
             counted_crossings = checkpoint["counted_crossings"]
             tracks = defaultdict(TrackRecord, checkpoint["tracks"])
+            overlaps = checkpoint["overlaps"]
             total_detections = checkpoint["total_detections"]
             frame_num = checkpoint["frame_num"]
             elapsed_before = checkpoint.get("elapsed_seconds", 0.0)
@@ -475,7 +514,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 _save_checkpoint(output_dir, frame_num, crossing_events,
                                counted_crossings, tracks, total_detections,
                                total_frames=total_frames, fingerprint=fingerprint,
-                               elapsed_seconds=time.time() - start_time)
+                               elapsed_seconds=time.time() - start_time,
+                               overlaps=overlaps)
                 break
 
             if pause_event is not None and pause_event.is_set():
@@ -486,7 +526,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 _save_checkpoint(output_dir, frame_num, crossing_events,
                                counted_crossings, tracks, total_detections,
                                total_frames=total_frames, fingerprint=fingerprint,
-                               elapsed_seconds=time.time() - start_time)
+                               elapsed_seconds=time.time() - start_time,
+                               overlaps=overlaps)
                 if checkpoint_callback:
                     checkpoint_callback(frame_num, total_frames)
                 if pause_callback:
@@ -571,7 +612,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                     confidence = float(sv_detections.confidence[i])
 
                     total_detections += 1
-                    tracks[tracker_id].observe(frame_num, native_class, confidence)
+                    tracks[tracker_id].observe(frame_num, native_class, confidence,
+                                               sv_detections.xyxy[i])
 
                     if any_crossed[i]:
                         dedup_key = (tracker_id, int(detection_zone_index[i]))
@@ -601,21 +643,25 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                         confidence=confidence,
                     ))
 
+                overlaps.update(_overlapping_pairs(sv_detections))
+
             if frame_callback and frame_num % preview_interval == 0:
-                counted_so_far = sum(
-                    1 for e in crossing_events
-                    if tracks[e["tracker_id"]].frames_seen >= config.MIN_TRACK_FRAMES_TO_COUNT
-                )
+                # The same rules as the report, so the two do not disagree.
+                counted_so_far, _ = _sort_crossings(crossing_events, tracks, overlaps, fps)
+                live_by_line = Counter(e["line_zone_index"] for e in counted_so_far)
                 # Per-road live counts
                 live_road_counts = {}
-                for zi, lz in enumerate(line_zones):
+                for zi in range(len(line_zones)):
                     label = road_labels[zi] if road_labels and zi < len(road_labels) else f"Road {zi + 1}"
-                    live_road_counts[label] = lz.in_count + lz.out_count
+                    live_road_counts[label] = live_by_line[zi]
                 frame_callback(
                     overlay.draw(
-                        frame, tracked, line_y,
+                        frame,
+                        # A hut the detector takes for a truck never moves.
+                        [d for d in tracked if tracks[d.tracker_id].has_moved],
+                        line_y,
                         model.name, frame_num, total_frames,
-                        counted=counted_so_far,
+                        counted=len(counted_so_far),
                         counting_lines=[
                             (lz.vector.start.x, lz.vector.start.y, lz.vector.end.x, lz.vector.end.y)
                             for lz in line_zones
@@ -638,7 +684,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                 _save_checkpoint(output_dir, frame_num, crossing_events,
                                counted_crossings, tracks, total_detections,
                                total_frames=total_frames, fingerprint=fingerprint,
-                               elapsed_seconds=time.time() - start_time)
+                               elapsed_seconds=time.time() - start_time,
+                               overlaps=overlaps)
                 if checkpoint_callback:
                     checkpoint_callback(frame_num, total_frames)
                 # Push the detection log to disk alongside the checkpoint, so
@@ -666,7 +713,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
             live_state.update(frame_num=frame_num, tracker=tracker, smoother=smoother,
                               class_index=class_index, line_zones=line_zones)
 
-    result = _summarise(model, tracks, crossing_events, frame_num, fps,
+    result = _summarise(model, tracks, crossing_events, overlaps, frame_num, fps,
                         total_detections, elapsed, line_zones, partial,
                         road_labels)
 
@@ -677,11 +724,37 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     return result
 
 
-def _summarise(model, tracks, crossing_events, frame_num, fps,
-               total_detections, elapsed, line_zones, partial,
-               road_labels=None) -> dict:
-    """Turn raw crossing events into counts, filtering out flicker."""
+def _overlapping_pairs(detections) -> list[tuple[int, int]]:
+    """The tracks whose boxes largely cover each other in this frame."""
+    shared = np.triu(sv.box_iou_batch(detections.xyxy, detections.xyxy), k=1)
+    ids = detections.tracker_id
+    return [tuple(sorted((int(ids[a]), int(ids[b]))))
+            for a, b in zip(*np.nonzero(shared > config.SAME_VEHICLE_OVERLAP))]
+
+
+def _same_vehicle(tracks: dict, overlaps: dict, fps: float) -> dict[int, set]:
+    """tracker_id -> the other tracks that are boxes on the same vehicle.
+
+    A car close to the camera can be larger than any box the detector can
+    draw. It then gets several, a step apart, and each is tracked as a vehicle
+    of its own. Such boxes stay on top of each other for most of the time they
+    are seen. Two vehicles that pass each other overlap only for a moment.
+    """
+    same = defaultdict(set)
+    for (a, b), frames in overlaps.items():
+        if frames < config.SAME_VEHICLE_SECONDS * fps:
+            continue
+        if frames >= config.SAME_VEHICLE_SHARE * min(tracks[a].frames_seen, tracks[b].frames_seen):
+            same[a].add(b)
+            same[b].add(a)
+    return same
+
+
+def _sort_crossings(crossing_events, tracks, overlaps, fps) -> tuple[list, list]:
+    """Which crossings count, and which do not and why."""
     counted, rejected = [], []
+    same_vehicle = _same_vehicle(tracks, overlaps, fps)
+    on_line = defaultdict(set)   # line -> tracks counted on it
     for event in crossing_events:
         record = tracks[event["tracker_id"]]
         native_class = record.voted_class
@@ -692,12 +765,26 @@ def _summarise(model, tracks, crossing_events, frame_num, fps,
             "track_frames": record.frames_seen,
             "mean_confidence": round(record.mean_confidence, 4),
         }
+        tracker_id, others = event["tracker_id"], on_line[event["line_zone_index"]]
         if record.frames_seen < config.MIN_TRACK_FRAMES_TO_COUNT:
             rejected.append({**row, "reason": "seen too briefly"})
         elif record.mean_confidence < config.MIN_MEAN_CONFIDENCE_TO_COUNT:
             rejected.append({**row, "reason": "low confidence"})
+        elif record.still_there(event["frame"], fps):
+            rejected.append({**row, "reason": "did not move"})
+        elif same_vehicle[tracker_id] & others:
+            rejected.append({**row, "reason": "same vehicle counted already"})
         else:
+            others.add(tracker_id)
             counted.append(row)
+    return counted, rejected
+
+
+def _summarise(model, tracks, crossing_events, overlaps, frame_num, fps,
+               total_detections, elapsed, line_zones, partial,
+               road_labels=None) -> dict:
+    """Turn raw crossing events into counts, filtering out what is not traffic."""
+    counted, rejected = _sort_crossings(crossing_events, tracks, overlaps, fps)
 
     native_counts = Counter()
     canonical_counts = Counter()

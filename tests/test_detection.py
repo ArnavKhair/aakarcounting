@@ -155,7 +155,9 @@ class ReplayTest(unittest.TestCase):
     def test_a_car_with_two_labels_is_one_car(self):
         path = self.saved([(0, 60, 20, 0.9, 0), (0, 60, 21, 0.7, 1)])
         both = compare_models.SavedDetections(path, one_box_per_vehicle=False)
-        self.assertEqual(compare_models.count(both, self.LINES, self.LABELS)["total_crossings"], 2)
+        # Counting has a check of its own (tests/test_movement.py), switched off here.
+        with mock.patch.object(config, "SAME_VEHICLE_SECONDS", 1000):
+            self.assertEqual(compare_models.count(both, self.LINES, self.LABELS)["total_crossings"], 2)
         one = compare_models.SavedDetections(path)
         self.assertEqual(compare_models.count(one, self.LINES, self.LABELS)["total_crossings"], 1)
 

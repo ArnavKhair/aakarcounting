@@ -82,6 +82,42 @@ MIN_TRACK_FRAMES_TO_COUNT = 3
 # leaves out, 60 picked at random were looked at, and all 60 were real.
 MIN_MEAN_CONFIDENCE_TO_COUNT = 0.50
 
+# How far something must get from where it was first seen, as a multiple of its own
+# size (corner to corner), before it is taken to have moved. Until then it has no
+# box in the preview. The detector takes some huts and stalls for trucks, and
+# their boxes shake.
+#
+# In the first five minutes of hiv00011, a stall with a tarpaulin roof got three
+# "truck" and "bus" tracks. None went further than 0.11. Across the four test
+# clips, most things that stay where they are remain under 0.3.
+MIN_MOVE = 0.3
+
+# Something that crosses a line, but is still standing there this many seconds later
+# without ever having moved (MIN_MOVE), is not counted: only its box shook.
+#
+# A distance alone would throw out real vehicles. Those hidden by others are seen
+# for a second or less as they cross, and get no further than 0.11 to 0.26. Nor is
+# it enough that something stood still for long: on hiv00011 a motorcyclist waited
+# 18 seconds at the line, and was lost from sight just as they rode over it.
+#
+# At 3 seconds, an auto on hiv00011 was lost: it waited on the line for 3.4 seconds,
+# was hidden by a truck, and drove off unseen. Two others that waited 3.6 and 3.8
+# seconds were seen again and counted as they set off, so at 5 seconds those two
+# count twice. Parked vehicles stood there for 9.6 seconds and more.
+STILL_SECONDS = 5
+
+# Two tracks are one vehicle if their boxes overlap by more than the first number,
+# for at least this many seconds and this share of the shorter track's frames. It
+# then counts once per line. Without the seconds, a scrap of a track a few frames
+# long is enough to take two real vehicles for one.
+#
+# A car waiting close to the camera on the Ahmedabad clip was counted four times. A
+# stricter MAX_BOX_OVERLAP for large boxes also stops that, but it lost up to five
+# of the 351 vehicles matched by eye on HC00011.
+SAME_VEHICLE_OVERLAP = 0.3
+SAME_VEHICLE_SECONDS = 1
+SAME_VEHICLE_SHARE = 0.5
+
 # Counting line height as a fraction of frame height.
 #
 # THIS IS CAMERA-SPECIFIC AND MUST BE SET PER SITE. Since counting is defined
