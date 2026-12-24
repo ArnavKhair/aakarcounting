@@ -14,7 +14,7 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ### What's added
 
-- None
+- The speed test now also says which step holds a computer up: reading the video, finding vehicles, or counting. It lists the versions and hardware it ran on as well, so its output is all that is needed to find out why a computer is slow.
 
 ### Fixed
 

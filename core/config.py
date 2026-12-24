@@ -143,6 +143,13 @@ LINE_POSITION = 0.35
 # second of video. This is a view for the operator, not the work itself:
 # the detector runs on every frame regardless.
 #
+# Detecting on fewer frames was tried, because it takes nearly all the time. At 15
+# frames a second it loses the fast vehicles, two-wheelers first. Of 379 vehicles
+# counted by eye on HC00011, 351 are found with every frame, 199 with every second
+# one, and 97 to 178 when skipping more the fewer vehicles are in view: a clear road
+# is where they go fastest. At 30 frames a second, on the Ahmedabad clip, every
+# second frame found 93 of 99 instead of 94.
+#
 # It used to be every second frame, which on 30fps footage meant 15 preview
 # frames a second -- for an hour of video, 54000 JPEG encodes and WebSocket
 # messages, each one blocking the inference loop while it was sent. At 2fps

@@ -97,7 +97,7 @@ To see how fast a computer is, close other programs and run:
 python tools/speed_test.py path/to/video.mp4
 ```
 
-It takes about a minute and says how long 15 minutes of that video would take.
+It takes about a minute. It says how long 15 minutes of that video would take, and which step is the slowest: reading the video, finding vehicles, or counting.
 
 ## Canonical Taxonomy
 
