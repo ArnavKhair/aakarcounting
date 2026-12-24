@@ -201,6 +201,10 @@ class MovementTest(unittest.TestCase):
         self.assertEqual(result["total_crossings"], 7)
 
         # From the file, everything on the road gets a new id.
+        self.stop_at(65, *things)
+        result, _ = self.run_scene(*things, out="stopped", resume_frame=65)
+        self.assertEqual(result["total_crossings"], 7)
+
         crossed = lambda n: ("Sedan", box(100 + (n if n < 75 else 75 + 4 * (n - 75)), 170)) if n < 110 else None
         self.stop_at(70, *ONE_WAY, crossed)
         result, _ = self.run_scene(*ONE_WAY, crossed, frames=120, out="stopped", resume_frame=70)

@@ -170,14 +170,18 @@ class HiddenCrossings:
         self.over = defaultdict(set, {int(k): set(v) for k, v in state.get("over", {}).items()})
         # track -> [last frame, box], for the tracks of the last few seconds
         self.last_seen = {int(k): v for k, v in state.get("last_seen", {}).items()}
-        # (track, line) -> how it was first seen past the line. Not kept: after a
-        # restart the tracker gives everything on the road a new id.
+        # (track, line) -> how it was first seen past the line
         self.waiting = {}
+        # The same from before a restart, when everything on the road gets a new
+        # id: [box it was last seen in, line, how it was first seen]
+        self.restored = [list(r) for r in state.get("waiting", [])]
         self.began = None
 
     def state(self) -> dict:
         return {"ways": self.ways, "over": {k: sorted(v) for k, v in self.over.items()},
-                "last_seen": self.last_seen}
+                "last_seen": self.last_seen,
+                "waiting": [[self.last_seen[t][1], i, seen]
+                            for (t, i), seen in self.waiting.items() if t in self.last_seen]}
 
     @staticmethod
     def _place(line, box) -> tuple[float, float]:
@@ -214,6 +218,8 @@ class HiddenCrossings:
             for index in range(len(lines)):
                 self.waiting.pop((track, index), None)
 
+        if frame_num - self.began > config.HIDDEN_START_SECONDS * fps:
+            self.restored = []
         new = [t for t in boxes if first_seen(t) and t not in crossed]
         for track in new:
             self._first_sight(track, frame_num, fps, boxes, new, lines)
@@ -251,6 +257,13 @@ class HiddenCrossings:
         size = math.dist(box[:2], box[2:])
         others = [b for t, b in boxes.items() if t not in new]
         if others and box_iou_batch(np.array([box]), np.array(others)).max() > config.HIDDEN_OVERLAP:
+            return
+        same = [r for r in self.restored if box_iou_batch(
+            np.array([box]), np.array([r[0]])).max() > config.HIDDEN_OVERLAP]
+        if same:
+            for restored in same:
+                self.restored.remove(restored)
+                self.waiting[track, restored[1]] = restored[2]
             return
         near = [i for i, line in enumerate(lines)
                 if 0 <= self._place(line, box)[1] <= 1
