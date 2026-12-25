@@ -46,7 +46,7 @@ class Scene(BaseModel):
     """Each thing is a function: frame number -> (class, box), or None."""
 
     name = "fake"
-    native_classes = ["Sedan", "Truck"]
+    native_classes = ["Sedan", "Truck", "Two-wheeler"]
 
     def __init__(self, *things):
         self.things = things
@@ -186,6 +186,37 @@ class MovementTest(unittest.TestCase):
         result, _ = self.run_scene(*ONE_WAY, beside, hidden_past_the_line, frames=190)
         self.assertEqual(result["tracks_seen_anywhere"], 9)
         self.assertEqual(result["total_crossings"], 7)
+
+    def lost_past_the_line(self, first, then):
+        """The total when one vehicle crosses and is lost, and another is then
+        first seen near there. The parked car keeps the tracker's clock going."""
+        beside = lambda n: ("Sedan", box(30, 215, 40, 30))
+        result, _ = self.run_scene(
+            *ONE_WAY, beside,
+            lambda n: (first, box(min(100 + 2 * n, 185), 170)) if n < 60 else None,
+            lambda n: (then[0], box(then[1] + 4 * (n - 100), 170)) if 100 <= n < 130 else None,
+            frames=140)
+        return result["total_crossings"]
+
+    def test_the_next_vehicle_in_a_queue_is_not_taken_for_the_one_lost_there(self):
+        self.assertEqual(self.lost_past_the_line("Sedan", ("Sedan", 187)), 7)
+        self.assertEqual(self.lost_past_the_line("Two-wheeler", ("Sedan", 187)), 8)
+        self.assertEqual(self.lost_past_the_line("Sedan", ("Sedan", 168)), 8)
+
+    def test_one_lost_vehicle_is_only_found_once(self):
+        beside = lambda n: ("Sedan", box(30, 215, 40, 30))
+        after = lambda start: lambda n: (
+            ("Sedan", box(187 + 6 * (n - start), 170)) if start <= n < start + 14 else None)
+        result, _ = self.run_scene(
+            *ONE_WAY, beside, lambda n: ("Sedan", box(min(100 + 2 * n, 185), 170)) if n < 60 else None,
+            after(90), after(130), frames=160)
+        self.assertEqual(result["total_crossings"], 8)
+
+    def test_an_oversized_second_box_is_not_a_hidden_vehicle(self):
+        there = lambda n: ("Sedan", box(185 + 4 * max(0, n - 60), 170)) if n < 90 else None
+        larger = lambda n: ("Sedan", box(180 + 4 * (n - 60), 160, 160, 110)) if 60 <= n < 90 else None
+        result, _ = self.run_scene(*ONE_WAY, there, larger)
+        self.assertEqual(result["total_crossings"], 6)
 
     def test_a_second_box_on_a_followed_vehicle_is_not_a_hidden_one(self):
         # It was there when the video started, so it never crossed.

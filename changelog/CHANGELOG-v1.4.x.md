@@ -10,6 +10,23 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- None
+
+### Fixed
+
+- In queues, more of the vehicles that cross the line behind a truck or bus are counted. The software often took them for a vehicle it had just counted and lost sight of, even when that was a motorcycle and this a car.
+- A vehicle close to the camera is less likely to be counted twice in a queue, when the software draws a second, much larger box around it.
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.3
 
 ### What's added

@@ -134,17 +134,27 @@ SAME_VEHICLE_SHARE = 0.5
 # multiple of its own size. The road must have had HIDDEN_MIN_CROSSINGS crossings, a
 # share of HIDDEN_ONE_WAY of them in that direction. A box that overlaps a vehicle
 # already followed by more than HIDDEN_OVERLAP is not a new vehicle, and nor is one
-# found where a vehicle that crossed was lost in the last HIDDEN_SECONDS.
+# centred on it that is HIDDEN_LARGER times as large.
+#
+# It is also not new if a vehicle that crossed was lost there in the last
+# HIDDEN_SECONDS, with as many wheels (2, 3, or 4 and more), and no further on than
+# the new one by HIDDEN_BEHIND of its size. In v1.4.3 any vehicle lost nearby was
+# enough. In a queue that is mostly the truck that hid the new one, or a motorcycle
+# that rode past it, so real vehicles were thrown out.
 #
 # Checked without a manual count: a queue should give nearly the same total wherever
-# the line is drawn across it. On the right road of hiv00011, six lines gave 58 to 90
-# before. The pictures of those this added showed vehicles coming out from behind
-# trucks, and a few counted twice when HIDDEN_DISTANCE was 1 or HIDDEN_SECONDS was 3.
-# Where traffic flows freely it changes next to nothing.
+# the line is drawn across it. Six lines on the right road of hiv00011, 15 minutes:
+# 184 to 281 without this, 256 to 300 in v1.4.3, and 271 to 302 now. The line drawn
+# for that road is the lowest of the first two ranges, and counts 281 now.
+#
+# HIDDEN_LARGER: the second boxes seen there were 2.3 to 4.3 times as large as the
+# first. Real vehicles behind another one were 0.4 to 1.1 times as large.
 HIDDEN_DISTANCE = 0.5
 HIDDEN_MOVE = 0.5
 HIDDEN_OVERLAP = 0.5
+HIDDEN_LARGER = 2
 HIDDEN_SECONDS = 10
+HIDDEN_BEHIND = 0.1
 HIDDEN_START_SECONDS = 2
 HIDDEN_MIN_CROSSINGS = 5
 HIDDEN_ONE_WAY = 0.85

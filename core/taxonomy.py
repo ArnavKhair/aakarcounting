@@ -123,6 +123,11 @@ def _normalise(label: str) -> str:
     return " ".join(text.split())
 
 
+def wheels(native_label: str) -> int:
+    """2, 3, or 4 for anything larger: kinds the detector hardly ever mixes up."""
+    return {TWO_WHEELER: 2, BICYCLE: 2, THREE_WHEELER: 3}.get(to_canonical(native_label), 4)
+
+
 def to_canonical(native_label: str) -> str:
     """Map a model's native label onto the canonical taxonomy.
 

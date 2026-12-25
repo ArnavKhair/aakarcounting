@@ -150,6 +150,18 @@ class CountingLine(sv.LineZone):
         pass
 
 
+def _area(box) -> float:
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def _centred(a, b) -> bool:
+    """Whether the middle of each box is inside the other."""
+    def inside(a, b):
+        x, y = (a[0] + a[2]) / 2, (a[1] + a[3]) / 2
+        return b[0] <= x <= b[2] and b[1] <= y <= b[3]
+    return inside(a, b) and inside(b, a)
+
+
 class HiddenCrossings:
     """Vehicles that crossed a line while hidden behind another one.
 
@@ -159,7 +171,7 @@ class HiddenCrossings:
     then drives on, away from it, on a road where nearly everyone goes that way.
 
     It does not count if it is a new box on a vehicle that is already followed,
-    or if a vehicle that crossed was lost from sight at the same spot.
+    or if it may be a vehicle that crossed and was then lost from sight there.
     """
 
     def __init__(self, state: dict | None = None):
@@ -201,7 +213,7 @@ class HiddenCrossings:
         return 1 if a > b else -1
 
     def update(self, frame_num: int, fps: float, detections, crossed: dict,
-               lines: list, first_seen) -> list[tuple[int, int]]:
+               lines: list, first_seen, wheels) -> list[tuple[int, int]]:
         """Take in one frame. crossed is the line each track crossed in it, and
         first_seen says whether a track is new. Returns (track, line) for each
         vehicle that turns out to have crossed unseen."""
@@ -233,13 +245,18 @@ class HiddenCrossings:
                     or self._way(index) != seen["side"]):
                 continue
             del self.waiting[track, index]
-            # Lost where this one was found: the same vehicle under a new id.
-            known = any(t in self.over[index]
-                        and self.last_seen.get(t, (0,))[0] <= seen["frame"] + 2
-                        for t in seen["lost_here"])
-            if known or seen["counts"]:
+            # Lost where this one was found: the same vehicle under a new id. In
+            # a queue the next vehicle turns up there too, so it must also be of
+            # the same kind, and one lost vehicle can only be found once.
+            known = next((t for t in seen["lost_here"]
+                          if t in self.over[index]
+                          and self.last_seen.get(t, (0,))[0] <= seen["frame"] + 2
+                          and wheels(t) == wheels(track)), None)
+            if known is not None:
+                self.over[index].discard(known)
+            if known is not None or seen["counts"]:
                 self.over[index].add(track)
-            if seen["counts"] and not known:
+            if seen["counts"] and known is None:
                 found.append((track, index))
                 for other in range(len(lines)):
                     self.waiting.pop((track, other), None)
@@ -265,6 +282,10 @@ class HiddenCrossings:
                 self.restored.remove(restored)
                 self.waiting[track, restored[1]] = restored[2]
             return
+        # A vehicle close to the camera sometimes gets a second box, as large as
+        # the detector can draw, around the one it has. That overlaps by less.
+        if any(_centred(box, b) and _area(box) >= config.HIDDEN_LARGER * _area(b) for b in others):
+            return
         near = [i for i, line in enumerate(lines)
                 if 0 <= self._place(line, box)[1] <= 1
                 and 0 < abs(self._place(line, box)[0]) <= config.HIDDEN_DISTANCE * size]
@@ -278,9 +299,14 @@ class HiddenCrossings:
         ]
         for index in near:
             distance = self._place(lines[index], box)[0]
+            side = 1 if distance > 0 else -1
             self.waiting[track, index] = {
-                "frame": frame_num, "side": 1 if distance > 0 else -1,
-                "distance": abs(distance), "size": size, "lost_here": lost_here,
+                "frame": frame_num, "side": side,
+                "distance": abs(distance), "size": size,
+                # Traffic does not go backwards: what turns up behind the place
+                # where a vehicle was lost is the next one.
+                "lost_here": [t for t in lost_here if abs(distance) >= side * self._place(
+                    lines[index], self.last_seen[t][1])[0] - config.HIDDEN_BEHIND * size],
                 # Everything on the road is new when the video starts.
                 "counts": frame_num - self.began >= config.HIDDEN_START_SECONDS * fps,
             }
@@ -802,7 +828,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                            for i in np.flatnonzero(any_crossed)}
                 for tracker_id, zone_idx in hidden.update(
                         frame_num, fps, sv_detections, crossed, line_zones,
-                        lambda t: t not in tracks):
+                        lambda t: t not in tracks,
+                        lambda t: taxonomy.wheels(tracks[t].voted_class) if t in tracks else None):
                     i = int(np.flatnonzero(sv_detections.tracker_id == tracker_id)[0])
                     any_crossed[i], detection_zone_index[i] = True, zone_idx
 
