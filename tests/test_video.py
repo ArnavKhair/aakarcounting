@@ -7,7 +7,7 @@ from unittest import mock
 import cv2
 import numpy as np
 
-from core import video
+from core import config, video
 
 FRAMES = 20
 
@@ -30,6 +30,9 @@ class FakeReader:
 
     def retrieve(self):
         return True, self.n - 1 + self.add
+
+    def read(self):
+        return self.retrieve() if self.grab() else (False, None)
 
     def release(self):
         pass
@@ -62,6 +65,32 @@ class MacVideoTest(unittest.TestCase):
     def test_a_length_that_was_too_high_ends_the_video(self):
         reader = video.MacVideo(FakeReader(7, frames=9), FakeReader(7, frames=9))
         self.assertEqual(read_all(reader), list(range(7)))
+
+
+class EveryNthTest(unittest.TestCase):
+    def test_step(self):
+        for fps, step in ((0, 1), (10, 1), (15, 1), (24, 1), (25, 1), (29.97, 2), (30, 2),
+                          (50, 3), (59.94, 4), (60, 4)):
+            self.assertEqual(config.frame_step(fps), step, fps)
+        with mock.patch.object(config, "COUNTING_FPS", None):
+            self.assertEqual(config.frame_step(60), 1)
+
+    def test_every_second_frame_and_its_length(self):
+        for frames in (8, 9):
+            reader = video.EveryNth(FakeReader(frames, frames), 2)
+            self.assertEqual(reader.get(cv2.CAP_PROP_FRAME_COUNT), len(range(0, frames, 2)))
+            self.assertEqual(read_all(reader), list(range(0, frames, 2)))
+
+    def test_grab_goes_to_the_same_frame(self):
+        reader = video.EveryNth(FakeReader(9), 3)
+        self.assertTrue(reader.grab())
+        self.assertEqual(read_all(reader), [3, 6])
+
+    def test_it_says_it_has_fewer_frames_a_second(self):
+        cap = mock.Mock()
+        cap.get.return_value = 30.0
+        self.assertEqual(video.EveryNth(cap, 2).get(cv2.CAP_PROP_FPS), 15)
+        self.assertEqual(video.EveryNth(cap, 2).get(cv2.CAP_PROP_FRAME_WIDTH), 30)
 
 
 class OpenVideoTest(unittest.TestCase):

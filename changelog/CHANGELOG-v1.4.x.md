@@ -10,6 +10,24 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- **Higher accuracy** switch on the first page. When it is on, every frame of every video is counted, exactly as in v1.4.4. When it is off, videos of 30 frames a second or more are processed in about half the time or less. It is off when the software starts. The results page and the Excel report say which one was used.
+- Results are easier to find. They are now saved as `Final Results`, then the day (such as `25-12-2026`), then the time, then the name of the video. The time is when you started processing, so videos that you start together are in one folder. The ZIP from **Download results** has the same folders.
+- `python tools/move_old_results.py --move` moves earlier results into the new folders. Without it, they stay where they are and keep working.
+
+### Fixed
+
+- Videos of 30 frames a second took about twice as long to process as videos of the same length with 15, as many cameras record. Unless **Higher accuracy** is on, they are now counted on every second frame, so the processing time follows the length of the video. This misses a few vehicles, mostly two-wheelers: about 1.5 to 3 in 100 on our test video. Videos below 30 frames a second are counted the same either way.
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.4
 
 ### What's added

@@ -30,7 +30,7 @@ from supervision.tracker.byte_tracker import matching
 from core import config, overlay, taxonomy
 from core.base import BaseModel
 from core.feed import FrameFeed
-from core.video import open_video
+from core.video import EveryNth, open_video
 
 
 @dataclass
@@ -626,7 +626,13 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
     if not cap.isOpened():
         raise ValueError(f"Cannot open video: {video_path}")
 
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    # From here on, a video of 30 frames a second is one of 15. Frame numbers are
+    # turned back into those of the file where they are written down.
+    step = config.frame_step(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+    if step > 1:
+        cap = EveryNth(cap, step)
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0 / step
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     fingerprint = build_fingerprint(video_path, fps, counting_lines, road_labels)
 
@@ -855,7 +861,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                             })
 
                     csv_writer.writerow({
-                        "frame": frame_num,
+                        "frame": frame_num * step,
                         "timestamp": round(frame_num / fps, 3),
                         "tracker_id": tracker_id,
                         "vehicle_type": native_class,
@@ -946,7 +952,10 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
                         total_detections, elapsed, line_zones, partial,
                         road_labels)
 
-    _write_crossings(crossings_csv, result.pop("_counted_events"))
+    counted = result.pop("_counted_events")
+    for row in (*counted, *result["rejected_crossings"]):
+        row["frame"] *= step
+    _write_crossings(crossings_csv, counted)
 
     result["csv_path"] = detections_csv
     result["crossings_csv_path"] = crossings_csv
@@ -1178,9 +1187,7 @@ def process_video_multi(video_path, output_dir, models: list[BaseModel],
 
         def model_progress(current, total, index=i):
             if progress_callback:
-                progress_callback(
-                    ((index * total_frames + current) / (len(models) * total_frames)) * 100
-                )
+                progress_callback((index + current / max(total, 1)) / len(models) * 100)
 
         results["models"][model.name] = run_single_model(
             model, video_path, output_dir,

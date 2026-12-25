@@ -4,12 +4,16 @@ A run works in outputs/<video_id>/ so that checkpoints and resume keep a
 stable address. When it completes, publish() turns that working folder into
 
     Final Results/
-      <video name> - <date time>/
-        Traffic Count Report.xlsx
-        detections.csv
+      <day>/
+        <time>/
+          <video name>/
+            Traffic Count Report.xlsx
+            detections.csv
 
-which write_zip() packs for download. The run summary stays behind in
-outputs/<video_id>/summary.json, where the results page reads it.
+with the day and time at which the user started it, so that videos started
+together are found together. write_zip() packs them for download in the same
+layout. The run summary stays behind in outputs/<video_id>/summary.json, where
+the results page reads it.
 build_share_text() writes the overview that the results page copies to
 the clipboard for WhatsApp.
 
@@ -40,10 +44,20 @@ _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 # ── Names and small formats ────────────────────────────────────────────────
 
-def safe_folder_name(video_name, finished_at: datetime.datetime) -> str:
-    """"<video name> - 2026-11-11 14.30", safe to use as a Windows folder."""
+def safe_name(video_name) -> str:
+    """The name of a video, safe to use as a Windows folder."""
     name = _FORBIDDEN.sub("", str(video_name or "")).strip(" .")[:_MAX_NAME].strip(" .")
-    return f"{name or 'Video'} - {finished_at:%Y-%m-%d %H.%M}"
+    return name or "Video"
+
+
+def name_with_time(name, moment: datetime.datetime) -> str:
+    """"<name> - 25-12-2026 14.30", safe to use as a Windows file."""
+    return f"{safe_name(name)} - {moment:%d-%m-%Y %H.%M}"
+
+
+def time_dir(final_root, moment: datetime.datetime) -> Path:
+    """Final Results/25-12-2026/14.30. Names cannot have a / or, on Windows, a : in them."""
+    return Path(final_root) / f"{moment:%d-%m-%Y}" / f"{moment:%H.%M}"
 
 
 def unique_dir(parent, name: str) -> Path:
@@ -162,6 +176,11 @@ def build_share_text(summary: dict) -> str:
     return "\n\n".join(blocks)
 
 
+def accuracy_name(summary: dict) -> str:
+    """How the switch on the first page was set."""
+    return "Higher accuracy" if summary["high_accuracy"] else "Higher speed"
+
+
 # ── The Excel report ───────────────────────────────────────────────────────
 
 def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
@@ -230,6 +249,9 @@ def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
     for line in aakar_categories.legend():
         row += 1
         sheet.cell(row=row, column=1, value=line).font = muted
+    if "high_accuracy" in summary:
+        sheet.cell(row=row + 2, column=1,
+                   value=f"Counted with: {accuracy_name(summary)}").font = muted
     sheet.freeze_panes = "B2"
     widths(sheet, [46] + [max(12, len(str(label)) + 2) for label in labels] + [12])
 
@@ -276,18 +298,18 @@ def _read_csv(path) -> list:
 
 
 def publish(work_dir, summary: dict, road_labels: list, final_root,
-            finished_at: datetime.datetime = None):
+            started_at: datetime.datetime = None):
     """Turn a finished run's working folder into its Final Results folder.
 
-    Returns the folder, or None if the report could not be written. In that
+    started_at is when the user started it. Returns the folder, or None if the report could not be written. In that
     case the reason is left in summary["report_error"] and the run's CSV files
     stay in the working folder, so nothing that was counted is lost.
 
     The summary is written to the working folder either way.
     """
     work_dir = Path(work_dir)
-    finished_at = finished_at or datetime.datetime.now()
-    folder = unique_dir(final_root, safe_folder_name(summary.get("video_name"), finished_at))
+    parent = time_dir(final_root, started_at or datetime.datetime.now())
+    folder = unique_dir(parent, safe_name(summary.get("video_name")))
     crossings = _first(work_dir, "crossings_*.csv")
     detections = _first(work_dir, "vehicle_counts_*.csv")
 
@@ -302,9 +324,10 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
     except Exception as exc:  # the run's numbers matter more than the workbook
         summary["report_error"] = f"{type(exc).__name__}: {exc}"
         shutil.rmtree(folder, ignore_errors=True)
+        remove_if_empty(parent, parent.parent)
         folder = None
     else:
-        summary["results_folder"] = folder.name
+        summary["results_folder"] = folder.relative_to(final_root).as_posix()
         if detections is not None:
             shutil.move(str(detections), str(folder / DETECTIONS_NAME))
 
@@ -317,22 +340,37 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
     return folder
 
 
-def write_zip(folders: list, target, missing: list = ()):
+def remove_if_empty(*folders):
+    for folder in folders:
+        try:
+            os.rmdir(folder)
+        except OSError:  # something is in it
+            return
+
+
+def zip_name(final_root, folder) -> str:
+    """What to call the ZIP of a single video: "<video name> - <day> <time>"."""
+    *when, name = Path(folder).relative_to(final_root).parts
+    return f"{name} - {' '.join(when)}" if when else name
+
+
+def write_zip(final_root, folders: list, target, missing: list = ()):
     """Pack the results of one or more videos into one ZIP file.
 
-    Every video gets its own folder, named like its Final Results folder, with
+    Every video has the same place in it as in Final Results, with
     its report and its per-frame detections. missing names finished videos
     that have no report to pack: they are listed in a text file, so a video is
     never left out without a word.
     """
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         for folder in map(Path, folders):
+            name = folder.relative_to(final_root).as_posix()
             detections = folder / DETECTIONS_NAME
             if not detections.is_file():
                 detections = folder / RAW_DIR / DETECTIONS_NAME
-            archive.write(folder / REPORT_NAME, f"{folder.name}/{REPORT_NAME}")
+            archive.write(folder / REPORT_NAME, f"{name}/{REPORT_NAME}")
             if detections.is_file():
-                archive.write(detections, f"{folder.name}/{DETECTIONS_NAME}")
+                archive.write(detections, f"{name}/{DETECTIONS_NAME}")
         if missing:
             archive.writestr(NOT_INCLUDED_NAME, "\r\n".join([
                 "These videos were processed, but their Excel report is missing.",
@@ -347,7 +385,7 @@ def find_folder(final_root, video_id: str):
     final_root = Path(final_root)
     if not final_root.is_dir():
         return None
-    candidates = sorted(final_root.glob(f"*/{RAW_DIR}/{SUMMARY_NAME}"),
+    candidates = sorted(final_root.rglob(f"{RAW_DIR}/{SUMMARY_NAME}"),
                         key=lambda p: p.stat().st_mtime, reverse=True)
     for path in candidates:
         try:

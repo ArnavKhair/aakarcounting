@@ -13,12 +13,15 @@ videos of the same size are used on their own when there are any.
 Another model, or the same one on the graphics chip instead of the processor,
 has a speed of its own, so only runs made the way the app works now count. The
 same goes for runs made with another limit on the picture size.
+
+With "Higher accuracy" on, every frame is counted, by the settings in accurate/.
 """
 import json
 import statistics
 from pathlib import Path
 from typing import Optional
 
+from accurate.core import config as accurate_config
 from core import config
 
 # Enough runs to even out one odd one, recent enough to follow a change of
@@ -28,9 +31,13 @@ RECENT_RUNS = 10
 MIN_RUN_SECONDS = 5
 
 
-def _megapixels(width: int, height: int) -> float:
+def _settings(high_accuracy: bool):
+    return accurate_config if high_accuracy else config
+
+
+def _megapixels(width: int, height: int, high_accuracy: bool = False) -> float:
     """Of the picture the detector looks at, for one frame."""
-    width, height = config.detection_size(width, height)
+    width, height = _settings(high_accuracy).detection_size(width, height)
     return width * height / 1e6
 
 
@@ -40,19 +47,18 @@ class ProcessingSpeed:
         # ((width, height) of the video, seconds per megapixel)
         self._all_runs: dict[tuple, list[tuple]] = {}
         self._measured: dict[tuple, float] = {}  # from a speed test
-        self._setup: Optional[tuple] = None      # what the app runs on now
+        self._runs_on: tuple = (None, None)      # model and device of the app now
 
     def use(self, model_name: str, device: str):
         """Say what the app runs on, which is known once the model is loaded."""
-        self._setup = (model_name, device, config.INFERENCE_SIZE)
+        self._runs_on = (model_name, device)
 
-    @property
-    def _runs(self) -> list[tuple]:
-        return self._all_runs.get(self._setup, [])
+    def _setup(self, high_accuracy: bool = False) -> tuple:
+        return (*self._runs_on, _settings(high_accuracy).INFERENCE_SIZE)
 
     @property
     def known(self) -> bool:
-        return bool(self._runs) or self._setup in self._measured
+        return self._setup() in self._all_runs or self._setup() in self._measured
 
     def load(self, outputs_dir):
         """Learn from the summaries of earlier runs."""
@@ -70,7 +76,8 @@ class ProcessingSpeed:
             width, height = map(int, summary["resolution"].split("x"))
             name, run = next(iter(summary["models"].items()))
             seconds = run["elapsed_seconds"]
-            megapixels = run["total_frames"] * _megapixels(width, height)
+            megapixels = run["total_frames"] * _megapixels(
+                width, height, bool(summary.get("high_accuracy")))
             if seconds >= MIN_RUN_SECONDS and megapixels > 0:
                 # Runs from before the device was recorded were on the processor.
                 setup = (name, run.get("device", "cpu"), run.get("largest_picture"))
@@ -81,19 +88,24 @@ class ProcessingSpeed:
 
     def set_measured(self, seconds: float, width: int, height: int):
         """The result of a speed test, used until a real run has finished."""
-        self._measured[self._setup] = seconds / _megapixels(width, height)
+        self._measured[self._setup()] = seconds / _megapixels(width, height)
 
-    def seconds_for(self, meta: dict) -> Optional[float]:
+    def seconds_for(self, meta: dict, high_accuracy: bool = False) -> Optional[float]:
         """The estimate for one video, or None if there is nothing to go by."""
         frames = meta.get("frames") or 0
-        megapixels = frames * _megapixels(meta.get("width") or 0, meta.get("height") or 0)
-        if not self.known or megapixels <= 0:
+        if not high_accuracy:
+            # Of a video with many frames a second, only some are counted.
+            frames /= config.frame_step(meta.get("fps") or 0)
+        megapixels = frames * _megapixels(meta.get("width") or 0, meta.get("height") or 0, high_accuracy)
+        setup = self._setup(high_accuracy)
+        runs = self._all_runs.get(setup, [])
+        if megapixels <= 0 or not (runs or setup in self._measured):
             return None
         # The median: one run made while the computer was busy, or paused
         # overnight, should not move the estimate.
         size = (meta.get("width"), meta.get("height"))
-        rates = ([rate for run_size, rate in self._runs if run_size == size]
-                 or [rate for _, rate in self._runs]
-                 or [self._measured[self._setup]])
+        rates = ([rate for run_size, rate in runs if run_size == size]
+                 or [rate for _, rate in runs]
+                 or [self._measured[setup]])
         rate = statistics.median(rates)
         return round(megapixels * rate, 1)

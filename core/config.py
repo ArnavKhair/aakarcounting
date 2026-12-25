@@ -34,6 +34,20 @@ MAX_BOX_OVERLAP = 0.7
 # counted up to four times (models/_boxes.py says why).
 MAX_HEAVY_OVERLAP = 0.3
 
+# Videos are counted on about this many frames a second, so that the time a video
+# takes follows its length. Every frame costs the same (about 35 ms on an M2 Pro), so
+# five minutes at 30 frames a second took 5.2 minutes, and 15 minutes at 15 took 8.5.
+# None means every frame.
+#
+# Only whole steps: every 2nd frame at 30, every 3rd at 50. The steps never go clearly
+# below 15, because fast vehicles are lost there (see PREVIEW_FPS). So videos of 24
+# and 25 frames a second still use every frame.
+#
+# On the Ahmedabad clip (30 frames a second, 5 minutes), with two sets of lines, every
+# frame counts 564 and 563, and every second one 549 and 555. Most of the difference is
+# two-wheelers.
+COUNTING_FPS = 15
+
 # Detector input dimensions must be a multiple of this.
 STRIDE = 32
 
@@ -182,10 +196,10 @@ LINE_POSITION = 0.35
 
 # How often the live preview is sent to the browser, in preview frames per
 # second of video. This is a view for the operator, not the work itself:
-# the detector runs on every frame regardless.
+# the detector runs on every frame that is counted (COUNTING_FPS) regardless.
 #
-# Detecting on fewer frames was tried, because it takes nearly all the time. At 15
-# frames a second it loses the fast vehicles, two-wheelers first. Of 379 vehicles
+# Detecting on fewer frames was tried, because it takes nearly all the time. In videos
+# of 15 frames a second it loses the fast vehicles, two-wheelers first. Of 379 vehicles
 # counted by eye on HC00011, 351 are found with every frame, 199 with every second
 # one, and 97 to 178 when skipping more the fewer vehicles are in view: a clear road
 # is where they go fastest. At 30 frames a second, on the Ahmedabad clip, every
@@ -201,6 +215,12 @@ PREVIEW_FPS = 2
 # Checkpoints store crossing events, tracks, and frame number so processing
 # can resume from the last saved point if interrupted.
 CHECKPOINT_INTERVAL = 10_000
+
+
+def frame_step(fps: float) -> int:
+    """Every how many frames of a video one is counted. 1 is every frame."""
+    # The 0.1 is for 29.97, which is meant to be 30.
+    return max(1, int(fps / COUNTING_FPS + 0.1)) if COUNTING_FPS else 1
 
 
 def round_to_stride(value: int, stride: int = STRIDE) -> int:

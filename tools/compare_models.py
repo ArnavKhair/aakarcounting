@@ -152,7 +152,6 @@ class SavedDetections(BaseModel):
         starts = np.searchsorted(rows[:, 0], np.arange(self.frames + 1))
         self._rows = [rows[a:b] for a, b in zip(starts, starts[1:])]
         self._one_box = one_box_per_vehicle
-        self._n = 0
 
     @property
     def name(self):
@@ -163,11 +162,10 @@ class SavedDetections(BaseModel):
         return self._classes
 
     def load(self):
-        self._n = 0
+        pass
 
     def detect(self, frame):
-        rows = self._rows[self._n]
-        self._n += 1
+        rows = self._rows[frame.number]
         order = range(len(rows))
         if self._one_box and len(rows):
             order = drop_double_boxes(rows[:, 1:5], rows[:, 5], config.MAX_BOX_OVERLAP)
@@ -176,12 +174,16 @@ class SavedDetections(BaseModel):
         return drop_repeated_heavy(found) if self._one_box else found
 
 
+class _BlankFrame(np.ndarray):
+    number = 0  # which frame of the clip it stands for
+
+
 class _BlankVideo:
     """Stands in for the clip: counting needs its size and length, not its
     pictures, and decoding them would take most of the time."""
 
     def __init__(self, saved: SavedDetections):
-        self._left = saved.frames
+        self._position, self._frames = 0, saved.frames
         self._frame = np.broadcast_to(np.uint8(0), (saved.size[1], saved.size[0], 3))
         self._values = {cv2.CAP_PROP_FPS: saved.fps, cv2.CAP_PROP_FRAME_COUNT: saved.total}
 
@@ -192,8 +194,13 @@ class _BlankVideo:
         return self._values[what]
 
     def read(self):
-        self._left -= 1
-        return (True, self._frame) if self._left >= 0 else (False, None)
+        frame = self._frame.view(_BlankFrame)
+        frame.number = self._position
+        return (True, frame) if self.grab() else (False, None)
+
+    def grab(self):
+        self._position += 1
+        return self._position <= self._frames
 
     def release(self):
         pass
@@ -206,7 +213,6 @@ def read_lines(report) -> tuple:
 
 def count(saved: SavedDetections, lines, labels) -> dict:
     """One run of the app's own counting. Returns its result."""
-    saved.load()
     with tempfile.TemporaryDirectory() as folder, \
             mock.patch.object(processor, "open_video", lambda path: _BlankVideo(saved)):
         return processor.run_single_model(saved, "clip", folder, counting_lines=lines,

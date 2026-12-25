@@ -40,6 +40,22 @@ class ProcessingSpeedTest(unittest.TestCase):
         for width, height in ((1920, 1080), (2880, 1620), (1280, 720)):
             self.assertEqual(self.speed.seconds_for({"frames": 500, "width": width, "height": height}), 30)
 
+    def test_only_the_frames_that_are_counted_take_time(self):
+        self.speed.add_run(run())
+        self.assertEqual(self.speed.seconds_for({**VIDEO, "fps": 15}), 100)
+        self.assertEqual(self.speed.seconds_for({**VIDEO, "fps": 29.97}), 50)
+
+    def test_higher_accuracy_takes_time_for_every_frame(self):
+        self.speed.add_run(run())
+        self.assertEqual(self.speed.seconds_for({**VIDEO, "fps": 30}, True), 100)
+        self.assertEqual(self.speed.seconds_for({**VIDEO, "fps": 30}, False), 50)
+
+    def test_higher_accuracy_has_a_speed_of_its_own_once_the_settings_differ(self):
+        self.speed.add_run({**run(seconds=300), "high_accuracy": True})
+        with mock.patch.object(config, "INFERENCE_SIZE", 640):
+            self.assertIsNone(self.speed.seconds_for(VIDEO, False))
+            self.assertEqual(self.speed.seconds_for(VIDEO, True), 150)
+
     def test_runs_of_the_same_video_size_come_first(self):
         self.speed.add_run(run("1920x1080", seconds=60))
         self.speed.add_run(run("2880x1620", seconds=80))

@@ -38,6 +38,14 @@
         <span class="drop-zone__formats">MP4, AVI, MOV, MKV, WebM. Recommended: up to 2 GB / ~1 hour each.</span>
       </button>
 
+      <label class="accuracy" for="high-accuracy">
+        <span class="accuracy__text">
+          <span class="accuracy__title">Higher accuracy</span>
+          <span class="accuracy__hint" id="accuracy-hint">Counts every frame of all videos. Those with 30 frames a second or more take at least twice as long.</span>
+        </span>
+        <input class="accuracy__switch" type="checkbox" role="switch" id="high-accuracy" aria-describedby="accuracy-hint" disabled>
+      </label>
+
       <section class="upload-queue" id="upload-queue" hidden>
         <h2 class="upload-queue__heading" id="upload-queue-heading"></h2>
         <ol class="upload-queue__list" id="upload-list"></ol>

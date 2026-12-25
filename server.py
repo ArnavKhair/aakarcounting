@@ -32,7 +32,6 @@ from starlette.background import BackgroundTask
 from core import final_results
 from core.estimate import ProcessingSpeed
 from core.media import create_preview, is_browser_playable, probe_video
-from core.processor import delete_checkpoint, load_checkpoint
 from core.video_queue import DONE, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
 
 # ── Paths ──────────────────────────────────────────────────────────────────
@@ -474,6 +473,12 @@ def save_annotations(video_id: str, annotations: list[dict] = Body(...)):
     return _queue_call(video_queue.set_annotations, video_id, annotations)
 
 
+@app.put("/api/queue/accuracy")
+def set_accuracy(high_accuracy: bool = Body(..., embed=True)):
+    """The switch on the first page, for every video still being set up."""
+    return _queue_call(video_queue.set_high_accuracy, high_accuracy)
+
+
 @app.post("/api/queue/submit")
 def submit_queue():
     """Queue every newly set-up video and start processing."""
@@ -561,13 +566,13 @@ def _send_zip(videos: dict):
         raise HTTPException(404, "There is no Excel report to download. "
                                  "Its folder may have been moved or renamed.")
     if len(videos) == 1:
-        zip_name = folders[0].name
+        zip_name = final_results.zip_name(FINAL_RESULTS_DIR, folders[0])
     else:
-        zip_name = final_results.safe_folder_name("Traffic Count Results", datetime.datetime.now())
+        zip_name = final_results.name_with_time("Traffic Count Results", datetime.datetime.now())
     handle, zip_path = tempfile.mkstemp(prefix="vcai_results_", suffix=".zip")
     os.close(handle)
     try:
-        final_results.write_zip(folders, zip_path, missing)
+        final_results.write_zip(FINAL_RESULTS_DIR, folders, zip_path, missing)
     except Exception as exc:
         os.unlink(zip_path)
         raise HTTPException(500, f"Could not create the ZIP file: {exc}")
@@ -725,21 +730,25 @@ async def websocket_endpoint(websocket: WebSocket):
 
 # ── Processing ─────────────────────────────────────────────────────────────
 
-_model = None
+_models = {}   # high accuracy or not -> its model
 _model_lock = threading.Lock()
 
 
-def _get_model():
+def _get_model(high_accuracy: bool = False):
     """The detection model, loaded once and kept for the videos that follow.
     Call with _model_lock held."""
-    global _model
-    if _model is None:
-        from models import create
-        model = create("yolov11s_uvh26")
+    if high_accuracy not in _models:
+        if high_accuracy:
+            from accurate.models import yolov11s_uvh26
+            model = yolov11s_uvh26.create()
+        else:
+            from models import create
+            model = create("yolov11s_uvh26")
         model.load()
-        processing_speed.use(model.name, model.device)
-        _model = model
-    return _model
+        if not high_accuracy:
+            processing_speed.use(model.name, model.device)
+        _models[high_accuracy] = model
+    return _models[high_accuracy]
 
 
 processing_speed = ProcessingSpeed()
@@ -786,17 +795,22 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
 
     output_dir = OUTPUT_DIR / video_id
     os.makedirs(output_dir, exist_ok=True)
+    # The switch on the first page: v1.4.4's own code, or today's.
+    if item.high_accuracy:
+        from accurate.core import processor
+    else:
+        from core import processor
 
     # A stopped run carries on from its checkpoint. Anything else starts from
     # the beginning: the detections written after the last checkpoint of a run
     # that failed would otherwise be in the file twice.
     resume_frame = None
     if run.resume:
-        checkpoint = load_checkpoint(str(output_dir))
+        checkpoint = processor.load_checkpoint(str(output_dir))
         if checkpoint:
             resume_frame = checkpoint["frame_num"]
     if not resume_frame:
-        delete_checkpoint(str(output_dir))
+        processor.delete_checkpoint(str(output_dir))
         item.live_state.clear()
 
     # Convert annotations to processor format (normalized -> pixel coords)
@@ -812,7 +826,7 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
                 f"normalized={[a.get('normalized', False) for a in annotations]}, "
                 f"annotations={json.dumps(annotations)}, "
                 f"lines={counting_lines}, labels={road_labels}, "
-                f"resume_frame={resume_frame}")
+                f"resume_frame={resume_frame}, high_accuracy={item.high_accuracy}")
     print(run_line)
     try:
         os.makedirs(DEBUG_DIR, exist_ok=True)
@@ -841,16 +855,12 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
         broadcaster.send("quicksaved", {"frame": frame_num, "total": total_frames})
 
     try:
-        # Imported here so that starting the app does not pull in the model
-        # libraries.
-        from core.processor import run_single_model
-
         on_status("Loading model...")
         with _model_lock:
-            model = _get_model()
+            model = _get_model(item.high_accuracy)
         on_status("Processing...")
 
-        single_result = run_single_model(
+        single_result = processor.run_single_model(
             model, video_path, str(output_dir),
             progress_callback=on_progress,
             status_callback=on_status,
@@ -903,6 +913,7 @@ def _publish_results(item: QueueItem, model_name: str, single_result: dict,
         "duration_seconds": round(video_frames / video_fps, 2) if video_fps > 0 else 0,
         "counting_method": COUNTING_METHOD,
         "app_version": get_latest_version(),
+        "high_accuracy": item.high_accuracy,
         "models": {model_name: single_result},
     }
     cap.release()
@@ -913,9 +924,10 @@ def _publish_results(item: QueueItem, model_name: str, single_result: dict,
     result["share_text"] = final_results.build_share_text(result)
     processing_speed.add_run(result)
 
-    # Hand the run over: Final Results/<video> - <date time>/
+    # Hand the run over: Final Results/<day>/<time>/<video>/
     folder = final_results.publish(
-        output_dir, result, road_labels, FINAL_RESULTS_DIR, finished_at
+        output_dir, result, road_labels, FINAL_RESULTS_DIR,
+        datetime.datetime.fromtimestamp(item.submitted_at),
     )
     if folder is not None:
         print(f"[Processing] Final results saved to {folder}")

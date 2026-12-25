@@ -109,6 +109,35 @@ class VideoQueueTest(unittest.TestCase):
         with self.assertRaises(vq.QueueError):
             self.queue.submit()
 
+    def test_videos_started_together_share_a_time_and_keep_it(self):
+        self.add("a", "b")
+        self.assertIsNone(self.queue._find("a").submitted_at)
+        self.queue.submit()
+        self.add("c")
+        self.queue.submit()
+        times = [self.queue._find(v).submitted_at for v in "abc"]
+        self.assertEqual(times[0], times[1])
+        self.assertGreater(times[2], times[0])
+        self.wait(lambda: self.status("a") == vq.PROCESSING)
+        self.queue.stop_video("a")
+        self.wait(lambda: self.status("a") == vq.STOPPED)
+        self.queue.retry("a")
+        self.assertEqual(self.queue._find("a").submitted_at, times[0])
+
+    def test_higher_accuracy_is_for_the_videos_being_set_up(self):
+        def accurate():
+            return {i["video_id"]: i["high_accuracy"] for i in self.queue.snapshot()["items"]}
+
+        self.assertFalse(self.queue.snapshot()["high_accuracy"])
+        self.add("a")
+        self.queue.set_high_accuracy(True)
+        self.add("b")                        # added later, it follows the switch
+        self.queue.submit()
+        self.queue.set_high_accuracy(False)  # too late for those two
+        self.add("c")
+        self.assertEqual(accurate(), {"a": True, "b": True, "c": False})
+        self.assertFalse(self.queue.snapshot()["high_accuracy"])
+
     # ── Processing ──
 
     def test_videos_run_one_at_a_time_in_order(self):

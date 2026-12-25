@@ -23,6 +23,7 @@ async function call(method, path, body) {
 export const queueApi = {
   get: () => call('GET', '/api/queue'),
   saveAnnotations: (id, annotations) => call('PUT', `/api/queue/${id}/annotations`, annotations),
+  setHighAccuracy: (on) => call('PUT', '/api/queue/accuracy', { high_accuracy: on }),
   submit: () => call('POST', '/api/queue/submit'),
   reorder: (ids) => call('POST', '/api/queue/order', ids),
   start: () => call('POST', '/api/queue/start'),

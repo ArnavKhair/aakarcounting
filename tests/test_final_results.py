@@ -1,19 +1,23 @@
+import contextlib
 import csv
 import datetime
+import io
 import json
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import openpyxl
 
 from core import final_results as fr
+from tools import move_old_results
 
-FINISHED = datetime.datetime(2026, 11, 11, 14, 30, 5)
+FINISHED = datetime.datetime(2026, 11, 12, 14, 30, 5)
 
 EXPECTED_MESSAGE = """*Traffic Count - MG Road cam2*
-_11 Nov 2026 - 5 min video_
+_12 Nov 2026 - 5 min video_
 
 *Total: 459 vehicles*
 
@@ -92,20 +96,20 @@ def make_summary():
 
 class NamingTest(unittest.TestCase):
     def test_folder_name_is_video_and_finish_time(self):
-        self.assertEqual(fr.safe_folder_name("MG Road cam2", FINISHED),
-                         "MG Road cam2 - 2026-11-11 14.30")
+        self.assertEqual(fr.name_with_time("MG Road cam2", FINISHED),
+                         "MG Road cam2 - 12-11-2026 14.30")
 
     def test_folder_name_drops_characters_windows_forbids(self):
-        self.assertEqual(fr.safe_folder_name('a<b>:"c/d\\e|f?g*h. ', FINISHED),
-                         "abcdefgh - 2026-11-11 14.30")
+        self.assertEqual(fr.name_with_time('a<b>:"c/d\\e|f?g*h. ', FINISHED),
+                         "abcdefgh - 12-11-2026 14.30")
 
     def test_folder_name_falls_back_when_nothing_is_left(self):
-        self.assertEqual(fr.safe_folder_name("???", FINISHED), "Video - 2026-11-11 14.30")
-        self.assertEqual(fr.safe_folder_name(None, FINISHED), "Video - 2026-11-11 14.30")
+        self.assertEqual(fr.name_with_time("???", FINISHED), "Video - 12-11-2026 14.30")
+        self.assertEqual(fr.name_with_time(None, FINISHED), "Video - 12-11-2026 14.30")
 
     def test_folder_name_is_capped(self):
-        name = fr.safe_folder_name("x" * 300, FINISHED)
-        self.assertEqual(name, "x" * 80 + " - 2026-11-11 14.30")
+        name = fr.name_with_time("x" * 300, FINISHED)
+        self.assertEqual(name, "x" * 80 + " - 12-11-2026 14.30")
 
     def test_unique_dir_adds_a_number_on_a_clash(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,7 +167,7 @@ class ShareTextTest(unittest.TestCase):
         fr.add_categories(summary)
         self.assertEqual(fr.build_share_text(summary), "\n".join([
             "*Traffic Count - MG Road cam2*",
-            "_11 Nov 2026 - 5 min video_",
+            "_12 Nov 2026 - 5 min video_",
             "",
             "*Total: 1 vehicle*",
             "",
@@ -254,10 +258,10 @@ class PublishTest(unittest.TestCase):
 
     def test_folder_layout(self):
         folder, summary = self.publish()
-        self.assertEqual(folder, self.final_root / "MG_Road_cam2 - 2026-11-11 14.30")
+        self.assertEqual(folder, self.final_root / "12-11-2026" / "14.30" / "MG_Road_cam2")
         files = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
         self.assertEqual(files, ["Traffic Count Report.xlsx", "detections.csv"])
-        self.assertEqual(summary["results_folder"], folder.name)
+        self.assertEqual(summary["results_folder"], "12-11-2026/14.30/MG_Road_cam2")
         self.assertNotIn("report_error", summary)
 
     def test_report_lists_the_crossings(self):
@@ -265,24 +269,35 @@ class PublishTest(unittest.TestCase):
         book = openpyxl.load_workbook(folder / "Traffic Count Report.xlsx")
         self.assertEqual(book["Crossings"].max_row, 1 + len(CROSSINGS))
 
+    def test_report_says_how_it_was_counted(self):
+        for on, name in ((True, "Higher accuracy"), (False, "Higher speed"), (None, None)):
+            summary = make_summary()
+            if on is not None:
+                summary["high_accuracy"] = on
+            path = Path(self._tmp.name) / "report.xlsx"
+            fr.write_report(path, summary, [], [])
+            cells = [str(c.value) for row in openpyxl.load_workbook(path)["By Road"].rows for c in row]
+            self.assertEqual([c for c in cells if c.startswith("Counted with")],
+                             [f"Counted with: {name}"] if name else [])
+
     def test_only_the_summary_stays_in_the_working_folder(self):
         self.publish()
         self.assertEqual([p.name for p in self.work.iterdir()], ["summary.json"])
         saved = json.loads((self.work / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["video_id"], "62f33e0ec8c4")
         self.assertEqual(saved["share_text"], EXPECTED_MESSAGE)
-        self.assertEqual(saved["results_folder"], "MG_Road_cam2 - 2026-11-11 14.30")
+        self.assertEqual(saved["results_folder"], "12-11-2026/14.30/MG_Road_cam2")
         self.assertNotIn("_internal", saved)
 
     def test_zip_holds_the_report_and_the_detections(self):
         folder, _ = self.publish()
         target = Path(self._tmp.name) / "run.zip"
-        fr.write_zip([folder], target)
+        fr.write_zip(self.final_root, [folder], target)
         with zipfile.ZipFile(target) as archive:
             self.assertEqual(sorted(archive.namelist()),
-                             [f"{folder.name}/Traffic Count Report.xlsx",
-                              f"{folder.name}/detections.csv"])
-            self.assertEqual(archive.read(f"{folder.name}/detections.csv"),
+                             ["12-11-2026/14.30/MG_Road_cam2/Traffic Count Report.xlsx",
+                              "12-11-2026/14.30/MG_Road_cam2/detections.csv"])
+            self.assertEqual(archive.read("12-11-2026/14.30/MG_Road_cam2/detections.csv"),
                              (folder / "detections.csv").read_bytes())
 
     def test_one_zip_holds_every_video_in_its_own_folder(self):
@@ -290,10 +305,10 @@ class PublishTest(unittest.TestCase):
         self.make_work()
         second, _ = self.publish()   # same name, same minute
         target = Path(self._tmp.name) / "queue.zip"
-        fr.write_zip([first, second], target, missing=["Gate C.mp4"])
+        fr.write_zip(self.final_root, [first, second], target, missing=["Gate C.mp4"])
         with zipfile.ZipFile(target) as archive:
             self.assertEqual(sorted(archive.namelist()), sorted(
-                [f"{folder.name}/{name}" for folder in (first, second)
+                [f"12-11-2026/14.30/{folder.name}/{name}" for folder in (first, second)
                  for name in ("Traffic Count Report.xlsx", "detections.csv")]
                 + ["Not included.txt"]))
             self.assertIn("Gate C.mp4", archive.read("Not included.txt").decode())
@@ -307,7 +322,7 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(fr.find_folder(self.final_root, "62f33e0ec8c4"), old)
         self.assertIsNone(fr.find_folder(self.final_root, "nope"))
         target = Path(self._tmp.name) / "old.zip"
-        fr.write_zip([old], target)
+        fr.write_zip(self.final_root, [old], target)
         with zipfile.ZipFile(target) as archive:
             self.assertEqual(sorted(archive.namelist()),
                              ["old run/Traffic Count Report.xlsx", "old run/detections.csv"])
@@ -336,6 +351,80 @@ class PublishTest(unittest.TestCase):
         ])
         self.assertIn("no openpyxl", summary["report_error"])
         self.assertNotIn("results_folder", summary)
+
+
+    def test_a_video_run_again_later_is_apart_from_the_first(self):
+        first, _ = self.publish()
+        self.make_work()
+        later = FINISHED + datetime.timedelta(hours=1)
+        second = fr.publish(self.work, make_summary(), [], self.final_root, later)
+        self.assertEqual(second, self.final_root / "12-11-2026" / "15.30" / first.name)
+        target = Path(self._tmp.name) / "both.zip"
+        fr.write_zip(self.final_root, [first, second], target)
+        with zipfile.ZipFile(target) as archive:
+            self.assertEqual(len(set(archive.namelist())), 4)
+
+    def test_name_of_the_zip_of_one_video(self):
+        folder, _ = self.publish()
+        self.assertEqual(fr.zip_name(self.final_root, folder), "MG_Road_cam2 - 12-11-2026 14.30")
+        self.assertEqual(fr.zip_name(self.final_root, self.final_root / "old run"), "old run")
+
+    def test_a_failed_report_leaves_the_other_videos_alone(self):
+        first, _ = self.publish()
+        self.make_work()
+        with mock.patch.object(fr, "write_report", side_effect=RuntimeError("no")):
+            self.assertIsNone(self.publish()[0])
+        self.assertEqual(list(first.parent.iterdir()), [first])
+
+
+class MoveOldResultsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.final_root = Path(tmp.name) / "Final Results"
+        self.outputs = Path(tmp.name) / "outputs"
+        self.old = ["Gate - A - 2026-11-12 14.30", "Gate - A - 2026-11-12 14.30 (2)"]
+        for number, name in enumerate(self.old):
+            (self.final_root / name).mkdir(parents=True)
+            (self.final_root / name / fr.REPORT_NAME).write_text(name)
+            self.summary(number).parent.mkdir(parents=True)
+            self.summary(number).write_text(json.dumps({"results_folder": name, "video_id": number}))
+        for other in ("01-12-2026", "my notes", "x - 2026-99-99 14.30"):
+            (self.final_root / other).mkdir()
+
+    def summary(self, number):
+        return self.outputs / str(number) / "summary.json"
+
+    def names(self):
+        return sorted(p.name for p in self.final_root.iterdir())
+
+    def test_only_old_folders_move_and_their_summaries_follow(self):
+        moved = move_old_results.move_all(self.final_root, self.outputs)
+        self.assertEqual(sorted(old for old, _ in moved), self.old)
+        self.assertEqual(self.names(), ["01-12-2026", "12-11-2026", "my notes", "x - 2026-99-99 14.30"])
+        for number, old in enumerate(self.old):
+            saved = json.loads(self.summary(number).read_text())
+            self.assertEqual(saved["video_id"], number)
+            self.assertRegex(saved["results_folder"], r"^12-11-2026/14\.30/Gate - A( \(2\))?$")
+            self.assertEqual((self.final_root / saved["results_folder"] / fr.REPORT_NAME).read_text(), old)
+        self.assertEqual(move_old_results.move_all(self.final_root, self.outputs), [])
+
+    def test_a_summary_that_cannot_be_saved_undoes_the_move(self):
+        before = self.names()
+        with mock.patch.object(move_old_results, "point_to", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                move_old_results.move_all(self.final_root, self.outputs)
+        self.assertEqual(self.names(), before)
+
+    def test_without_move_it_only_lists(self):
+        before = self.names()
+        with mock.patch.object(move_old_results.paths, "FINAL_RESULTS_DIR", str(self.final_root)), \
+                mock.patch("sys.argv", ["move_old_results.py"]), \
+                contextlib.redirect_stdout(io.StringIO()) as shown:
+            move_old_results.main()
+        self.assertEqual(self.names(), before)
+        self.assertIn("-> 12-11-2026/14.30/Gate - A", shown.getvalue())
+        self.assertIn("2 to move", shown.getvalue())
 
 
 if __name__ == "__main__":

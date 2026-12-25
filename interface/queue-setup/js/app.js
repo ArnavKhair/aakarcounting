@@ -101,6 +101,7 @@ function card(item, index, count) {
           item.problem || `Ready, ${plural(item.annotations.length, 'road')}`,
           item.duration && `${formatLength(item.duration)} long`,
           item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds)} to process`,
+          item.high_accuracy && 'Higher accuracy',
         ].filter(Boolean).join(' · '),
       }),
     ]),

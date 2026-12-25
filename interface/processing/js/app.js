@@ -98,7 +98,9 @@ function row(item, { detail, before, after }) {
     el('img', { className: 'queue-row__thumb', src: firstFrameUrl(item.video_id), alt: '', draggable: 'false' }),
     el('div', { className: 'queue-row__body' }, [
       el('div', { className: 'queue-row__name', text: item.filename, title: item.filename }),
-      el('div', { className: 'queue-row__detail', text: detail }),
+      el('div', { className: 'queue-row__detail',
+        text: [detail, item.high_accuracy && 'Higher accuracy'].filter(Boolean).join(' · '),
+      }),
     ]),
     ...(after || []),
   ]);

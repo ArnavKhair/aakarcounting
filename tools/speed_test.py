@@ -35,6 +35,8 @@ class _TimedVideo:
     def __init__(self, cap, timed):
         self._cap = cap
         self.read = timed("reading the video", cap.read)
+        # Passing over a frame is part of reading the next one that is counted.
+        self.grab = timed("reading the video", cap.grab, counts=False)
 
     def __getattr__(self, name):
         return getattr(self._cap, name)
@@ -52,14 +54,14 @@ def measure(model, video, seconds: float) -> tuple:
     spent, calls = Counter(), Counter()
     at_start = {}
 
-    def timed(step, function):
+    def timed(step, function, counts=True):
         def run(*args, **kwargs):
             started = time.perf_counter()
             try:
                 return function(*args, **kwargs)
             finally:
                 spent[step] += time.perf_counter() - started
-                calls[step] += 1
+                calls[step] += counts
         return run
 
     def on_progress(frame, total):
@@ -153,6 +155,7 @@ def main():
     print(f"Measuring for {args.seconds:.0f} seconds...")
     frames, seconds, steps = measure(model, args.video, args.seconds)
     speed = frames / seconds
+    counted_fps = fps / config.frame_step(fps)
 
     import torch
     print(f"Version:    {app_version()}, PyTorch {torch.__version__}")
@@ -160,10 +163,11 @@ def main():
           f"{os.cpu_count()} processor threads, {describe_power()}")
     print(f"Hardware:   {'; '.join(describe_hardware())}")
     print(f"Runs on:    {model.device}")
-    print(f"Video:      {size}, {fps:.1f} frames a second, checked at {config.INFERENCE_SIZE}")
-    print(f"Speed:      {speed:.1f} frames a second, {speed / fps:.2f} times as fast as a person")
+    print(f"Video:      {size}, {fps:.1f} frames a second, counted on {counted_fps:.1f}, "
+          f"checked at {config.INFERENCE_SIZE}")
+    print(f"Speed:      {speed:.1f} frames a second, {speed / counted_fps:.2f} times as fast as a person")
     print(f"Each frame: {describe_steps(steps)}")
-    print(f"15 minutes of this video take {15 * fps / speed:.1f} minutes.")
+    print(f"15 minutes of this video take {15 * counted_fps / speed:.1f} minutes.")
 
 
 if __name__ == "__main__":

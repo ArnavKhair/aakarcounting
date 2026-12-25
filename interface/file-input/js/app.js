@@ -13,6 +13,7 @@ const uploadQueue = document.getElementById('upload-queue');
 const heading = document.getElementById('upload-queue-heading');
 const list = document.getElementById('upload-list');
 const btnContinue = document.getElementById('btn-continue');
+const highAccuracy = document.getElementById('high-accuracy');
 const queueLink = document.getElementById('queue-link');
 const queueLinkText = document.getElementById('queue-link-text');
 const errorBanner = document.getElementById('error-banner');
@@ -49,6 +50,8 @@ function formatSize(bytes) {
 function showQueue(queue) {
   drafts = withStatus(queue, 'draft');
   const waiting = withStatus(queue, 'waiting').length;
+  highAccuracy.checked = queue.high_accuracy;
+  highAccuracy.disabled = false;
   queueLink.hidden = !isActive(queue);
   queueLinkText.textContent = queue.halted
     ? `The queue is stopped, with ${plural(waiting, 'video')} waiting.`
@@ -223,6 +226,16 @@ document.addEventListener('drop', (e) => {
   addFiles([...e.dataTransfer.files]);
 });
 
+highAccuracy.addEventListener('change', () => {
+  const on = highAccuracy.checked;
+  highAccuracy.disabled = true;   // until the server has it
+  queueApi.setHighAccuracy(on).then(showQueue, (err) => {
+    highAccuracy.checked = !on;
+    highAccuracy.disabled = false;
+    showError(err.message);
+  });
+});
+
 btnContinue.addEventListener('click', () => {
   window.location.href = '../queue-setup/';
 });
@@ -232,6 +245,9 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 loadVersion();
-queueApi.get().then(showQueue, err => showError(err.message));
+// Also when the page comes back from the browser's back button.
+window.addEventListener('pageshow', () => {
+  queueApi.get().then(showQueue, err => showError(err.message));
+});
 
 watchForChime();

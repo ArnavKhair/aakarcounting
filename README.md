@@ -120,6 +120,17 @@ Two more things are left out:
 
 The live preview only draws a box around something once it has moved, so huts and vehicles that stay parked have no box. Every crossing that was left out is listed with its reason in `summary.json`, under `rejected_crossings`.
 
+### Higher accuracy
+
+The switch on the first page decides how the videos being set up are counted. Videos already in the queue keep what they were started with. The results page and the Excel report say which one was used.
+
+| Switch | What it does | Code |
+|---|---|---|
+| Off, higher speed | Counts videos on about 15 frames a second | `core/`, `models/` |
+| On, higher accuracy | Counts every frame, exactly as v1.4.4 did | `accurate/`, a copy of v1.4.4 |
+
+`accurate/` must not be edited: it is what new ideas are compared with. `tests/test_accurate.py` fails if it changes.
+
 ### Per-Road Counting
 
 Each road is annotated with:
@@ -131,11 +142,12 @@ Crossings are tracked per line zone. Results show total crossings per road with 
 
 ## Tuning
 
-All settings in `core/config.py`:
+These settings, in `core/config.py`, apply when **Higher accuracy** is off:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `INFERENCE_SIZE` | 1280 | Larger videos are scaled down to this before detection. Bigger is not better: see the comment in the file |
+| `COUNTING_FPS` | 15 | With **Higher accuracy** off, videos with more frames a second are counted on about this many, so 30 becomes 15. Videos below 30 use every frame. `None` always uses every frame: slower, and a little more is counted |
 | `DEFAULT_CONFIDENCE` | 0.25 | Detection confidence threshold |
 | `MAX_BOX_OVERLAP` | 0.7 | Boxes that overlap more than this are taken for one vehicle |
 | `MAX_HEAVY_OVERLAP` | 0.3 | The same for two boxes that are both a truck, bus or LCV |
@@ -148,13 +160,17 @@ All settings in `core/config.py`:
 
 ## Output Files
 
-Each finished run gets one folder, named after the video and the time the run finished:
+Each finished video gets one folder, under the day and time at which processing was started. Videos that were started together are in the same time folder:
 
 ```
 Final Results/
-  MG Road cam2 - 2026-11-11 14.30/
-    Traffic Count Report.xlsx
-    detections.csv
+  25-12-2026/
+    14.30/
+      MG Road cam2/
+        Traffic Count Report.xlsx
+        detections.csv
+      Gate A/
+        ...
 ```
 
 | File | Contents |
@@ -162,9 +178,11 @@ Final Results/
 | `Traffic Count Report.xlsx` | **By Road** (every vehicle category against every road, with totals), **Crossings** (one row per counted vehicle) |
 | `detections.csv` | Every per-frame detection with tracker_id |
 
-**Download results** on the processing screen and the results pages gives one ZIP with a folder like this for every finished video in the queue. A finished video whose report is missing is named in `Not included.txt`. Videos removed from the queue are not in the ZIP, but stay in `Final Results/`.
+**Download results** on the processing screen and the results pages gives one ZIP with the same folders for every finished video in the queue. A finished video whose report is missing is named in `Not included.txt`. Videos removed from the queue are not in the ZIP, but stay in `Final Results/`.
 
 While a run is in progress its files and checkpoint live in `outputs/<video id>/`; the results move to `Final Results/` when the run completes. `outputs/<video id>/summary.json` stays behind, because the results page reads it.
+
+Up to v1.4.4 the folders were named like `MG Road cam2 - 2026-12-25 14.30`. They keep working. To move them into the new folders, close the app and run `python tools/move_old_results.py`, which lists what it would move, and then the same with `--move`.
 
 ### Vehicle categories
 

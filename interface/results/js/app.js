@@ -213,6 +213,9 @@ function renderResults(results) {
     { label: 'FPS', value: (results.fps || 0).toFixed(1) },
     { label: 'Total Frames', value: (results.total_frames || 0).toLocaleString() },
     { label: 'Counting Method', value: results.counting_method || 'N/A' },
+    // Not in results from before v1.4.5.
+    ...('high_accuracy' in results
+      ? [{ label: 'Counted with', value: results.high_accuracy ? 'Higher accuracy' : 'Higher speed' }] : []),
     { label: 'Software version', value: results.app_version || 'N/A' },
   ];
 

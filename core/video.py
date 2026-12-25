@@ -79,3 +79,41 @@ class MacVideo:
 
     def _reader(self):
         return self._normal if self._fast is None else self._fast
+
+
+class EveryNth:
+    """A video with only every "step"-th frame in it: 30 frames a second becomes
+    an ordinary video of 15. The frames in between are passed over without being
+    turned into pictures, which is quicker than reading them."""
+
+    def __init__(self, cap, step: int):
+        self._cap = cap
+        self._step = step
+
+    def isOpened(self) -> bool:
+        return self._cap.isOpened()
+
+    def get(self, prop):
+        value = self._cap.get(prop)
+        if prop == cv2.CAP_PROP_FPS:
+            return value / self._step
+        if prop == cv2.CAP_PROP_FRAME_COUNT:
+            return -(-int(value) // self._step)  # rounded up: the first frame counts
+        return value
+
+    def read(self):
+        ok, frame = self._cap.read()
+        self._pass_over(ok)
+        return ok, frame
+
+    def grab(self) -> bool:
+        ok = self._cap.grab()
+        self._pass_over(ok)
+        return ok
+
+    def release(self):
+        self._cap.release()
+
+    def _pass_over(self, ok: bool):
+        for _ in range(self._step - 1):
+            ok = ok and self._cap.grab()

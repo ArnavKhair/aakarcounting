@@ -152,6 +152,11 @@ class QueueItem:
         self.meta = meta
         self.status = DRAFT
         self.annotations: list = []
+        # When the user started it, as time.time(). Videos started together share
+        # it, and running one again keeps it: their results belong together.
+        self.submitted_at: Optional[float] = None
+        # Count every frame, as v1.4.4 did (accurate/), instead of the faster way.
+        self.high_accuracy = False
         self.progress: Optional[dict] = None
         self.status_text = ""
         self.error: Optional[str] = None
@@ -176,12 +181,13 @@ class QueueItem:
             "error": self.error,
             "total_crossings": self.total_crossings,
             "has_report": self.has_report,
+            "high_accuracy": self.high_accuracy,
         }
 
 
 class VideoQueue:
     """
-    estimate:  fn(meta) -> seconds a video will take to process, or None.
+    estimate:  fn(meta, high_accuracy) -> seconds a video will take to process, or None.
     process:   fn(item, run) -> summary dict, or None if the run was stopped
                before the end of the video. Anything it raises marks the video
                as failed.
@@ -190,7 +196,7 @@ class VideoQueue:
     """
 
     def __init__(self, process: Callable, on_change: Callable = None,
-                 estimate: Callable = lambda meta: None):
+                 estimate: Callable = lambda meta, high_accuracy: None):
         self.lock = threading.RLock()
         self._process = process
         self._on_change = on_change
@@ -203,6 +209,9 @@ class VideoQueue:
         # The user stopped the whole queue. Waiting videos stay put until it
         # is started again.
         self._halted = False
+        # The switch on the first page. It is for the videos being set up: those
+        # already in the queue keep what they were started with.
+        self._high_accuracy = False
         # Goes up with every change, so a page can tell which of two
         # snapshots is the newer one.
         self._revision = 0
@@ -215,8 +224,9 @@ class VideoQueue:
                 "revision": self._revision,
                 "running": self._worker is not None,
                 "halted": self._halted,
+                "high_accuracy": self._high_accuracy,
                 "run_state": self._run.state if self._run else None,
-                "items": [{**item.to_dict(), "estimate_seconds": self._estimate(item.meta)}
+                "items": [{**item.to_dict(), "estimate_seconds": self._estimate(item.meta, item.high_accuracy)}
                           for item in self._items],
             }
 
@@ -239,7 +249,16 @@ class VideoQueue:
 
     def add(self, video_id: str, meta: dict):
         with self.lock:
-            self._items.append(QueueItem(video_id, meta))
+            item = QueueItem(video_id, meta)
+            item.high_accuracy = self._high_accuracy
+            self._items.append(item)
+            self.changed()
+
+    def set_high_accuracy(self, on: bool):
+        with self.lock:
+            self._high_accuracy = on
+            for item in self._with_status(DRAFT):
+                item.high_accuracy = on
             self.changed()
 
     def set_annotations(self, video_id: str, annotations: list):
@@ -261,7 +280,9 @@ class VideoQueue:
             if undrawn:
                 names = ", ".join(str(d.meta.get("filename")) for d in undrawn)
                 raise QueueError(f"Still to be drawn: {names}")
+            now = time.time()
             for item in drafts:
+                item.submitted_at = now
                 item.status = WAITING
                 self._move_to_end(item)
             self._halted = False

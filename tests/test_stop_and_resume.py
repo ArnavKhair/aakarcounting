@@ -1,3 +1,4 @@
+import csv
 import tempfile
 import threading
 import time
@@ -9,7 +10,7 @@ from unittest import mock
 import cv2
 import numpy as np
 
-from core import processor
+from core import config, processor
 from core.base import BaseModel
 
 FRAMES = 60
@@ -95,6 +96,28 @@ class StopAndResumeTest(unittest.TestCase):
                 for key in ("road_counts", "total_detections", "tracks_seen_anywhere"):
                     self.assertEqual(resumed[key], expected[key], key)
                 self.assertEqual(state, {})
+
+    def test_a_stop_in_a_video_of_which_half_the_frames_are_counted(self):
+        with mock.patch.object(config, "frame_step", return_value=2):
+            expected, stop, state = self.run_video("whole"), threading.Event(), {}
+            self.assertEqual(expected["total_crossings"], 1)
+            self.assertEqual(expected["total_frames"], FRAMES / 2)
+            self.run_video("stopped", live_state=state, stop_event=stop,
+                           progress_callback=lambda n, total: n >= 14 and stop.set())
+            resumed = self.run_video("stopped", live_state=state, resume_frame=14)
+        for key in ("road_counts", "total_detections", "tracks_seen_anywhere"):
+            self.assertEqual(resumed[key], expected[key], key)
+        rows = {}
+        for name, result in (("whole", expected), ("stopped", resumed)):
+            for kind in ("csv_path", "crossings_csv_path"):
+                with open(result[kind], newline="") as f:
+                    rows[name, kind] = [(int(r["frame"]), float(r["timestamp"])) for r in csv.DictReader(f)]
+        for kind in ("csv_path", "crossings_csv_path"):
+            self.assertEqual(rows["whole", kind], rows["stopped", kind])
+            for frame, seconds in rows["whole", kind]:   # both are those of the file
+                self.assertEqual(frame % 2, 0)
+                self.assertAlmostEqual(seconds, frame / 25, places=3)
+        self.assertEqual(rows["whole", "csv_path"][-1][0], FRAMES - 2)
 
     def test_carries_on_from_the_very_next_frame(self):
         stop, seen = threading.Event(), []
