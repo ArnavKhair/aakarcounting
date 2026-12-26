@@ -10,8 +10,12 @@ stable address. When it completes, publish() turns that working folder into
             Traffic Count Report.xlsx
             detections.csv
 
-with the day and time at which the user started it, so that videos started
-together are found together. write_zip() packs them for download in the same
+A prediction (core/prediction.py) gets a folder and a report of its own name,
+"<video name> - Prediction" and "Traffic Count Prediction.xlsx", so that nobody
+takes it for a count.
+
+The day and time are those at which the user started it, so that videos
+started together are found together. write_zip() packs them for download in the same
 layout. The run summary stays behind in outputs/<video_id>/summary.json, where
 the results page reads it.
 build_share_text() writes the overview that the results page copies to
@@ -29,9 +33,10 @@ import shutil
 import zipfile
 from pathlib import Path
 
-from core import aakar_categories
+from core import aakar_categories, prediction
 
 REPORT_NAME = "Traffic Count Report.xlsx"
+PREDICTION_NAME = "Traffic Count Prediction.xlsx"
 RAW_DIR = "raw data"  # only in folders written by v1.3.0
 DETECTIONS_NAME = "detections.csv"
 NOT_INCLUDED_NAME = "Not included.txt"
@@ -117,6 +122,9 @@ def add_categories(summary: dict) -> dict:
             data.get("vehicle_counts"))
         for road in (data.get("road_counts") or {}).values():
             road["by_category"] = aakar_categories.count_by_category(road.get("by_type"))
+    counted = (summary.get("prediction") or {}).get("counted") or {}
+    for road in (counted.get("road_counts") or {}).values():
+        road["by_category"] = aakar_categories.count_by_category(road.get("by_type"))
     summary["category_headings"] = {
         c: aakar_categories.heading(c) for c in aakar_categories.CATEGORIES
     }
@@ -137,10 +145,21 @@ def _plain(text) -> str:
     return " ".join(text.replace("_", " ").split())
 
 
-def _category_lines(counts: dict) -> list:
+def _category_lines(counts: dict, predicted: bool = False) -> list:
     listed = [(c, n) for c, n in counts.items() if n]
     listed.sort(key=lambda item: -item[1])  # stable: ties stay in Aakar's order
-    return [f"- {category}: {count}" for category, count in listed]
+    if not predicted:
+        return [f"- {category}: {count}" for category, count in listed]
+    return [f"- {category}: {'about ' if count >= prediction.A_FEW else ''}{prediction.show(count)}"
+            for category, count in listed]
+
+
+def prediction_text(summary: dict) -> str:
+    """What a prediction is based on, for everything that shows one."""
+    counted = format_video_length(summary["prediction"]["counted_seconds"])
+    whole = format_video_length(summary.get("duration_seconds"))
+    return (f"Prediction, not a full count. Only the first {counted} of this {whole} video "
+            "was counted, and the numbers for the whole video are estimated from that.")
 
 
 def build_share_text(summary: dict) -> str:
@@ -154,17 +173,24 @@ def build_share_text(summary: dict) -> str:
         f"{format_video_length(summary.get('duration_seconds'))} video",
     ) if part)
 
+    predicted = "prediction" in summary
+    name = _plain(summary.get("video_name")) or "Video"
+    vehicles = "vehicle" if total == 1 else "vehicles"
     blocks = [
-        f"*Traffic Count - {_plain(summary.get('video_name')) or 'Video'}*\n_{subtitle}_",
-        f"*Total: {total} {'vehicle' if total == 1 else 'vehicles'}*",
+        f"*Traffic Count Prediction - {name}*\n_{subtitle}_",
+        f"_{prediction_text(summary)}_",
+        f"*Predicted total: about {total} {vehicles}*",
+    ] if predicted else [
+        f"*Traffic Count - {name}*\n_{subtitle}_",
+        f"*Total: {total} {vehicles}*",
     ]
     for label, road in roads.items():
-        lines = [f"*{_plain(label)} - {road.get('total') or 0}*"]
-        lines += _category_lines(_road_categories(road))
+        lines = [f"*{_plain(label)} - {'about ' if predicted else ''}{road.get('total') or 0}*"]
+        lines += _category_lines(_road_categories(road), predicted)
         blocks.append("\n".join(lines))
     if not roads:
         lines = _category_lines(
-            aakar_categories.count_by_category(data.get("vehicle_counts")))
+            aakar_categories.count_by_category(data.get("vehicle_counts")), predicted)
         if lines:
             blocks.append("\n".join(lines))
 
@@ -184,7 +210,8 @@ def accuracy_name(summary: dict) -> str:
 # ── The Excel report ───────────────────────────────────────────────────────
 
 def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
-    """Write Traffic Count Report.xlsx: By Road, Crossings."""
+    """Write the workbook: By Road, Crossings. For a prediction: Predicted by
+    road, Counted so far, and the crossings in the part that was counted."""
     # Imported here so a machine that has not installed openpyxl yet can
     # still finish a run and keep its raw results.
     from openpyxl import Workbook
@@ -225,24 +252,43 @@ def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
 
     book = Workbook()
 
+    def by_road(sheet, roads, row=1, show=lambda count: count):
+        """Every category against every road. Returns the row below the table."""
+        labels = list(roads)
+        header(sheet, row, ["Vehicle category"] + labels + ["Total"])
+        sheet.freeze_panes = f"B{row + 1}"
+        per_road = [_road_categories(roads[label]) for label in labels]
+        for category in aakar_categories.CATEGORIES:
+            row += 1
+            counts = [road[category] for road in per_road]
+            if category in aakar_categories.COUNTED_IN:
+                values = [DASH] * (len(labels) + 1)
+            else:
+                values = [show(count) for count in counts + [sum(counts)]]
+            body(sheet, row, [aakar_categories.heading(category)] + values)
+        row += 1
+        road_totals = [roads[label].get("total") or 0 for label in labels]
+        body(sheet, row, ["Total"] + road_totals + [sum(road_totals)], total=True)
+        widths(sheet, [46] + [max(12, len(str(label)) + 2) for label in labels] + [12])
+        return row + 2
+
     # By Road
     sheet = book.active
-    sheet.title = "By Road"
-    labels = list(roads)
-    header(sheet, 1, ["Vehicle category"] + labels + ["Total"])
-    per_road = [_road_categories(roads[label]) for label in labels]
-    row = 2
-    for category in aakar_categories.CATEGORIES:
-        counts = [road[category] for road in per_road]
-        if category in aakar_categories.COUNTED_IN:
-            values = [DASH] * (len(labels) + 1)
-        else:
-            values = counts + [sum(counts)]
-        body(sheet, row, [aakar_categories.heading(category)] + values)
+    predicted = summary.get("prediction")
+    if predicted:
+        sheet.title = "Predicted by road"
+        sheet["A1"], sheet["A1"].font = "PREDICTION, NOT A FULL COUNT", Font(bold=True, color="C00000", size=14)
+        sheet["A2"], sheet["A2"].font = prediction_text(summary), bold
+        sheet["A3"], sheet["A3"].font = predicted["accuracy_note"], muted
+        row = by_road(sheet, roads, row=5, show=prediction.show)
+        sheet.cell(row=row, column=1,
+                   value=f"a few = fewer than {prediction.A_FEW}, too few to predict a number. "
+                         "They are included in the totals. none seen = none so far; "
+                         "there may be some later in the video.").font = muted
         row += 1
-    road_totals = [roads[label].get("total") or 0 for label in labels]
-    body(sheet, row, ["Total"] + road_totals + [sum(road_totals)], total=True)
-    row += 2
+    else:
+        sheet.title = "By Road"
+        row = by_road(sheet, roads)
     sheet.cell(row=row, column=1,
                value=f"{DASH} = not yet separated by the software. "
                      "These vehicles are counted in another row:").font = muted
@@ -252,11 +298,13 @@ def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
     if "high_accuracy" in summary:
         sheet.cell(row=row + 2, column=1,
                    value=f"Counted with: {accuracy_name(summary)}").font = muted
-    sheet.freeze_panes = "B2"
-    widths(sheet, [46] + [max(12, len(str(label)) + 2) for label in labels] + [12])
+
+    if predicted:
+        sheet = book.create_sheet("Counted so far")
+        by_road(sheet, predicted["counted"]["road_counts"])
 
     # Crossings
-    sheet = book.create_sheet("Crossings")
+    sheet = book.create_sheet("Crossings counted so far" if predicted else "Crossings")
     columns = ["#", "Time in video", "Road", "Vehicle category",
                "Model classification", "Confidence"]
     header(sheet, 1, columns)
@@ -286,6 +334,12 @@ def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
 
 # ── Publishing a finished run ──────────────────────────────────────────────
 
+def report_in(folder):
+    """The report in a Final Results folder, a count or a prediction, or None."""
+    return next((Path(folder) / name for name in (REPORT_NAME, PREDICTION_NAME)
+                 if (Path(folder) / name).is_file()), None)
+
+
 def _first(folder: Path, pattern: str):
     return next(iter(sorted(folder.glob(pattern))), None)
 
@@ -309,7 +363,9 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
     """
     work_dir = Path(work_dir)
     parent = time_dir(final_root, started_at or datetime.datetime.now())
-    folder = unique_dir(parent, safe_name(summary.get("video_name")))
+    predicted = "prediction" in summary
+    name = safe_name(summary.get("video_name"))
+    folder = unique_dir(parent, f"{name} - Prediction" if predicted else name)
     crossings = _first(work_dir, "crossings_*.csv")
     detections = _first(work_dir, "vehicle_counts_*.csv")
 
@@ -320,7 +376,7 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
 
     os.makedirs(folder)
     try:
-        write_report(folder / REPORT_NAME, summary, _read_csv(crossings), road_labels)
+        write_report(folder / (PREDICTION_NAME if predicted else REPORT_NAME), summary, _read_csv(crossings), road_labels)
     except Exception as exc:  # the run's numbers matter more than the workbook
         summary["report_error"] = f"{type(exc).__name__}: {exc}"
         shutil.rmtree(folder, ignore_errors=True)
@@ -328,7 +384,8 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
         folder = None
     else:
         summary["results_folder"] = folder.relative_to(final_root).as_posix()
-        if detections is not None:
+        # After a prediction they stay behind: counting the rest adds to them.
+        if detections is not None and not predicted:
             shutil.move(str(detections), str(folder / DETECTIONS_NAME))
 
     with open(work_dir / SUMMARY_NAME, "w", encoding="utf-8") as f:
@@ -368,7 +425,8 @@ def write_zip(final_root, folders: list, target, missing: list = ()):
             detections = folder / DETECTIONS_NAME
             if not detections.is_file():
                 detections = folder / RAW_DIR / DETECTIONS_NAME
-            archive.write(folder / REPORT_NAME, f"{name}/{REPORT_NAME}")
+            report = report_in(folder)
+            archive.write(report, f"{name}/{report.name}")
             if detections.is_file():
                 archive.write(detections, f"{name}/{DETECTIONS_NAME}")
         if missing:

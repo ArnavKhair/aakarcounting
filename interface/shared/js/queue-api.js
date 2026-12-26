@@ -24,6 +24,7 @@ export const queueApi = {
   get: () => call('GET', '/api/queue'),
   saveAnnotations: (id, annotations) => call('PUT', `/api/queue/${id}/annotations`, annotations),
   setHighAccuracy: (on) => call('PUT', '/api/queue/accuracy', { high_accuracy: on }),
+  setPrediction: (on) => call('PUT', '/api/queue/prediction', { prediction: on }),
   submit: () => call('POST', '/api/queue/submit'),
   reorder: (ids) => call('POST', '/api/queue/order', ids),
   start: () => call('POST', '/api/queue/start'),
@@ -32,6 +33,7 @@ export const queueApi = {
   resume: () => call('POST', '/api/queue/resume'),
   stopVideo: (id) => call('POST', `/api/queue/${id}/stop`),
   retry: (id) => call('POST', `/api/queue/${id}/retry`),
+  countRest: (id) => call('POST', `/api/queue/${id}/count-rest`),
   remove: (id) => call('DELETE', `/api/queue/${id}`),
 };
 
@@ -39,6 +41,10 @@ export const firstFrameUrl = (id) => `/api/video/${id}/frame`;
 
 export const withStatus = (queue, ...statuses) =>
   queue.items.filter(item => statuses.includes(item.status));
+
+/** The switches a video was added with, for the line under its name. */
+export const optionNames = (item) =>
+  [item.high_accuracy && 'Higher accuracy', item.prediction && 'Prediction'].filter(Boolean);
 
 /** True when the queue has something running or waiting to run. */
 export const isActive = (queue) => withStatus(queue, 'processing', 'waiting').length > 0;

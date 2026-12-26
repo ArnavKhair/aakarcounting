@@ -62,6 +62,7 @@ core/
   video.py                  Opens a video, on a Mac with the part made for it
   feed.py                   Reads and detects ahead, so that the steps overlap
   video_queue.py            The processing queue and its worker thread
+  prediction.py             Predicts a whole video from its first part
   estimate.py               How long a video will take on this computer
   overlay.py                Annotated frame rendering
 models/
@@ -131,6 +132,12 @@ The switch on the first page decides how the videos being set up are counted. Vi
 
 `accurate/` must not be edited: it is what new ideas are compared with. `tests/test_accurate.py` fails if it changes.
 
+### Prediction
+
+With the **Prediction** switch on the first page, only the first third of a video is counted (at least 3 minutes), and the counts are scaled up to the whole video. It takes about a third of the time and works with **Higher accuracy** on or off. The results are estimates and are marked as such everywhere, down to the file name `Traffic Count Prediction.xlsx`. **Count the Rest of the Video** on the results page turns a prediction into a full count without starting over, as long as the video is still in the queue.
+
+How far off it was in tests is described in `core/prediction.py`.
+
 ### Per-Road Counting
 
 Each road is annotated with:
@@ -176,6 +183,7 @@ Final Results/
 | File | Contents |
 |------|----------|
 | `Traffic Count Report.xlsx` | **By Road** (every vehicle category against every road, with totals), **Crossings** (one row per counted vehicle) |
+| `Traffic Count Prediction.xlsx` | Instead of the report, in a folder named `<video> - Prediction`: the predicted numbers, what was counted so far, and the vehicles counted in that part. Without `detections.csv` |
 | `detections.csv` | Every per-frame detection with tracker_id |
 
 **Download results** on the processing screen and the results pages gives one ZIP with the same folders for every finished video in the queue. A finished video whose report is missing is named in `Not included.txt`. Videos removed from the queue are not in the ZIP, but stay in `Final Results/`.

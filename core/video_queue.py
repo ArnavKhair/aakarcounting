@@ -13,6 +13,9 @@ A video goes through these states:
     failed      ended with an error; the queue carried on without it
     stopped     stopped by the user part way; it can carry on from there
 
+A video with a prediction is done as well, although only its first part was
+counted. count_rest() sends it back to the queue to count the remainder.
+
 This module knows nothing about HTTP or models. The server hands it a
 `process` function that does the counting and an `on_change` function that is
 told whenever the queue looks different.
@@ -21,6 +24,8 @@ import threading
 import time
 import traceback
 from typing import Callable, Optional
+
+from core import prediction
 
 DRAFT = "draft"
 WAITING = "waiting"
@@ -157,6 +162,10 @@ class QueueItem:
         self.submitted_at: Optional[float] = None
         # Count every frame, as v1.4.4 did (accurate/), instead of the faster way.
         self.high_accuracy = False
+        # Count only the first part and predict the rest (core/prediction.py).
+        self.prediction = False
+        # What the finished run left is such a prediction, not a count.
+        self.predicted = False
         self.progress: Optional[dict] = None
         self.status_text = ""
         self.error: Optional[str] = None
@@ -167,6 +176,11 @@ class QueueItem:
         self.resumable = False
         # What the processor carries over from a stopped run to the resumed one.
         self.live_state: dict = {}
+
+    @property
+    def share_to_count(self) -> float:
+        """How much of the video a run counts: 1 is all of it."""
+        return prediction.share_to_count(self.meta.get("duration")) if self.prediction else 1.0
 
     def to_dict(self) -> dict:
         return {
@@ -182,6 +196,9 @@ class QueueItem:
             "total_crossings": self.total_crossings,
             "has_report": self.has_report,
             "high_accuracy": self.high_accuracy,
+            # Off for a video too short to predict: that one is simply counted.
+            "prediction": self.share_to_count < 1,
+            "predicted": self.predicted,
         }
 
 
@@ -212,6 +229,7 @@ class VideoQueue:
         # The switch on the first page. It is for the videos being set up: those
         # already in the queue keep what they were started with.
         self._high_accuracy = False
+        self._prediction = False  # the other switch, which works the same way
         # Goes up with every change, so a page can tell which of two
         # snapshots is the newer one.
         self._revision = 0
@@ -225,10 +243,15 @@ class VideoQueue:
                 "running": self._worker is not None,
                 "halted": self._halted,
                 "high_accuracy": self._high_accuracy,
+                "prediction": self._prediction,
                 "run_state": self._run.state if self._run else None,
-                "items": [{**item.to_dict(), "estimate_seconds": self._estimate(item.meta, item.high_accuracy)}
+                "items": [{**item.to_dict(), "estimate_seconds": self._estimate_for(item)}
                           for item in self._items],
             }
+
+    def _estimate_for(self, item: QueueItem) -> Optional[float]:
+        seconds = self._estimate(item.meta, item.high_accuracy)
+        return None if seconds is None else round(seconds * item.share_to_count, 1)
 
     def changed(self):
         with self.lock:
@@ -251,6 +274,7 @@ class VideoQueue:
         with self.lock:
             item = QueueItem(video_id, meta)
             item.high_accuracy = self._high_accuracy
+            item.prediction = self._prediction
             self._items.append(item)
             self.changed()
 
@@ -259,6 +283,13 @@ class VideoQueue:
             self._high_accuracy = on
             for item in self._with_status(DRAFT):
                 item.high_accuracy = on
+            self.changed()
+
+    def set_prediction(self, on: bool):
+        with self.lock:
+            self._prediction = on
+            for item in self._with_status(DRAFT):
+                item.prediction = on
             self.changed()
 
     def set_annotations(self, video_id: str, annotations: list):
@@ -325,6 +356,25 @@ class VideoQueue:
                 raise QueueError("Only a stopped or failed video can be run again.")
             item.status = WAITING
             item.error = None
+            self._move_to_end(item)
+            self._ensure_worker()
+            self.changed()
+
+    def count_rest(self, video_id: str):
+        """Count the remainder of a video that has a prediction. It goes to the
+        end of the queue and carries on from where the prediction stopped."""
+        with self.lock:
+            item = self._find(video_id)
+            if item.status != DONE or not item.predicted:
+                raise QueueError("Only a video with a prediction can be counted further.")
+            if item.progress:
+                # It was measured against the part to count, and now against all.
+                percent = item.progress["percent"] * item.share_to_count
+                item.progress = {**item.progress, "percent": round(percent, 1), "eta_seconds": None}
+            item.prediction = item.predicted = False
+            item.total_crossings = None
+            item.has_report = False
+            item.status = WAITING
             self._move_to_end(item)
             self._ensure_worker()
             self.changed()
@@ -423,6 +473,8 @@ class VideoQueue:
                         self._move_before_waiting(item)
                 else:
                     item.status = DONE
+                    item.predicted = bool(summary.get("prediction"))
+                    item.resumable = item.predicted
                     item.has_report = bool(summary.get("results_folder"))
                     item.total_crossings = sum(
                         (m or {}).get("total_crossings", 0)

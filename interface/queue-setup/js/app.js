@@ -1,6 +1,6 @@
 import {
   queueApi, firstFrameUrl, withStatus, isActive, plural, formatLength, formatEstimate,
-  timeLeft, clockAfter, el, icons,
+  timeLeft, clockAfter, optionNames, el, icons,
 } from '/shared/js/queue-api.js';
 import { watchForChime } from '/shared/js/chime.js';
 import { makeSortable } from '/shared/js/sortable.js';
@@ -101,7 +101,7 @@ function card(item, index, count) {
           item.problem || `Ready, ${plural(item.annotations.length, 'road')}`,
           item.duration && `${formatLength(item.duration)} long`,
           item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds)} to process`,
-          item.high_accuracy && 'Higher accuracy',
+          ...optionNames(item),
         ].filter(Boolean).join(' · '),
       }),
     ]),

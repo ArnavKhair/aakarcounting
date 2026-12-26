@@ -10,6 +10,24 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- **Prediction** switch on the first page, for when you want a feel for the numbers without waiting for the full count. The software counts only the first third of each video, and at least 3 minutes, and predicts the numbers for the whole video from that. A 15-minute video takes about a third of the usual time. Videos of 3 minutes or less are counted in full.
+- Predicted numbers are marked as a prediction, not a full count, on the results page, in the queue, in the Excel file and in the WhatsApp message. The results page and the Excel file also show what was counted so far. Where there are too few vehicles to predict a number, they say "a few", or "none seen" when there were none so far. In tests on 4 videos, the predicted total was off by about 5% on average compared with the software's full count, a road by 9%, and one category on one road by 17%.
+- **Count the Rest of the Video** on the results page of a prediction. It carries on from where the software stopped and gives the full count. The prediction is kept in its own folder, with "Prediction" in its name.
+
+### Fixed
+
+- None
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.5
 
 ### What's added

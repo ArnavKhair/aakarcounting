@@ -138,6 +138,42 @@ class VideoQueueTest(unittest.TestCase):
         self.assertEqual(accurate(), {"a": True, "b": True, "c": False})
         self.assertFalse(self.queue.snapshot()["high_accuracy"])
 
+    def test_a_prediction_can_be_counted_to_the_end(self):
+        self.queue._estimate = lambda meta, high_accuracy: 300
+        self.queue.set_prediction(True)
+        self.queue.add("a", {"filename": "a.mp4", "duration": 900})
+        self.queue.add("short", {"filename": "short.mp4", "duration": 120})
+        items = self.queue.snapshot()["items"]
+        self.assertEqual([i["prediction"] for i in items], [True, False])
+        self.assertEqual([i["estimate_seconds"] for i in items], [100, 300])
+        self.queue.remove("short")
+        self.queue.set_annotations("a", [ROAD])
+
+        results = [{"models": {}, "prediction": {"share": 0.33}, "results_folder": "p"}, {"models": {}}]
+        runs = []
+
+        def process(item, run):
+            runs.append((run.resume, item.share_to_count))
+            run.on_progress(10, 10)
+            return results.pop(0)
+
+        self.queue._process = process
+        self.queue.submit()
+        self.wait(lambda: self.status("a") == vq.DONE)
+        self.assertTrue(self.queue.snapshot()["items"][0]["predicted"])
+        self.queue.stop_all()   # hold it, to look at it while it waits
+        self.queue._worker = threading.current_thread()
+        self.queue.count_rest("a")
+        item = self.queue.snapshot()["items"][0]
+        self.assertEqual((item["status"], item["predicted"], item["has_report"]), (vq.WAITING, False, False))
+        self.assertEqual(item["progress"]["percent"], 33.3)
+        self.queue._worker = None
+        self.queue.start()
+        self.wait(lambda: self.status("a") == vq.DONE)
+        self.assertEqual(runs, [(False, 1 / 3), (True, 1.0)])
+        with self.assertRaises(vq.QueueError):   # it is a full count now
+            self.queue.count_rest("a")
+
     # ── Processing ──
 
     def test_videos_run_one_at_a_time_in_order(self):

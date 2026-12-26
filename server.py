@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from core import final_results
+from core import final_results, prediction
 from core.estimate import ProcessingSpeed
 from core.media import create_preview, is_browser_playable, probe_video
 from core.video_queue import DONE, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
@@ -479,6 +479,12 @@ def set_accuracy(high_accuracy: bool = Body(..., embed=True)):
     return _queue_call(video_queue.set_high_accuracy, high_accuracy)
 
 
+@app.put("/api/queue/prediction")
+def set_prediction(on: bool = Body(..., embed=True, alias="prediction")):
+    """The other switch on the first page, for every video still being set up."""
+    return _queue_call(video_queue.set_prediction, on)
+
+
 @app.post("/api/queue/submit")
 def submit_queue():
     """Queue every newly set-up video and start processing."""
@@ -520,6 +526,12 @@ def retry_video(video_id: str):
     return _queue_call(video_queue.retry, video_id)
 
 
+@app.post("/api/queue/{video_id}/count-rest")
+def count_rest(video_id: str):
+    """Turn a prediction into a count, by counting what was left out."""
+    return _queue_call(video_queue.count_rest, video_id)
+
+
 @app.delete("/api/queue/{video_id}")
 def remove_video(video_id: str):
     """Take a video off the queue. A finished video keeps its results."""
@@ -558,7 +570,7 @@ def _send_zip(videos: dict):
     folders, missing = [], []
     for video_id, name in videos.items():
         folder = _final_dir(video_id)
-        if folder is not None and (folder / final_results.REPORT_NAME).is_file():
+        if folder is not None and final_results.report_in(folder) is not None:
             folders.append(folder)
         else:
             missing.append(name)
@@ -826,7 +838,8 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
                 f"normalized={[a.get('normalized', False) for a in annotations]}, "
                 f"annotations={json.dumps(annotations)}, "
                 f"lines={counting_lines}, labels={road_labels}, "
-                f"resume_frame={resume_frame}, high_accuracy={item.high_accuracy}")
+                f"resume_frame={resume_frame}, high_accuracy={item.high_accuracy}, "
+                f"share_to_count={item.share_to_count:.3f}")
     print(run_line)
     try:
         os.makedirs(DEBUG_DIR, exist_ok=True)
@@ -839,10 +852,23 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
         run.on_status(text)
         broadcaster.send("status", {"video_id": video_id, "text": text})
 
+    # For a prediction, the run ends itself after the first part, the way the
+    # stop button would. That leaves a checkpoint to count the rest from.
+    whole_video = 0
+
+    def frames_wanted(total_frames):
+        return prediction.frames_to_count(total_frames, meta.get("duration")) \
+            if item.share_to_count < 1 else total_frames
+
     def on_progress(frame_num, total_frames):
-        if frame_num % 10 != 0 and frame_num != total_frames:
+        nonlocal whole_video
+        whole_video = total_frames
+        wanted = frames_wanted(total_frames)
+        if 0 < wanted <= frame_num and wanted < total_frames:
+            run.stop_event.set()
+        if frame_num % 10 != 0 and frame_num != wanted:
             return
-        progress = run.on_progress(frame_num, total_frames)
+        progress = run.on_progress(frame_num, wanted)
         broadcaster.send("progress", {"video_id": video_id, **progress})
 
     def on_frame(annotated_frame, frame_num, total_frames):
@@ -852,7 +878,7 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
             broadcaster.send("frame", _encode_live_frame(video_id, annotated_frame))
 
     def on_checkpoint(frame_num, total_frames):
-        broadcaster.send("quicksaved", {"frame": frame_num, "total": total_frames})
+        broadcaster.send("quicksaved", {"frame": frame_num, "total": frames_wanted(total_frames)})
 
     try:
         on_status("Loading model...")
@@ -881,16 +907,25 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
 
     # Ask the result, not the stop button: a stop that arrives as the last
     # frame is counted has a finished run in its hands, not a partial one.
+    share = 1.0
     if single_result["partial"]:
+        counted = single_result["total_frames"]
+        if item.share_to_count < 1 and 0 < frames_wanted(whole_video) <= counted:
+            share = counted / whole_video
+    if single_result["partial"] and share == 1.0:
         print(f"[Processing] {video_id} stopped by the user")
         return None
 
-    return _publish_results(item, model.name, single_result, road_labels, output_dir)
+    return _publish_results(item, model.name, single_result, road_labels, output_dir, share)
 
 
 def _publish_results(item: QueueItem, model_name: str, single_result: dict,
-                     road_labels: list, output_dir: Path) -> dict:
-    """Save a finished run where the user will find it, and return its summary."""
+                     road_labels: list, output_dir: Path, share: float = 1.0) -> dict:
+    """Save a finished run where the user will find it, and return its summary.
+
+    share is how much of the video was counted. Below 1, the results are a
+    prediction for the whole video.
+    """
     import datetime
     video_path = item.meta["path"]
     finished_at = datetime.datetime.now()
@@ -918,6 +953,8 @@ def _publish_results(item: QueueItem, model_name: str, single_result: dict,
     }
     cap.release()
 
+    if share < 1:
+        prediction.apply(result, share)
     # Aakar's categories and the message for WhatsApp travel with the
     # results, so the page, the report and the message agree.
     final_results.add_categories(result)

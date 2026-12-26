@@ -1,7 +1,7 @@
 import { VehicleAIWS } from '/shared/js/ws.js';
 import {
   queueApi, firstFrameUrl, withStatus, downloadLabel, plural, formatLength, timeLeft,
-  clockAfter, el, icons,
+  clockAfter, optionNames, el, icons,
 } from '/shared/js/queue-api.js';
 import { chimeFor, onSoundChange } from '/shared/js/chime.js';
 import { makeSortable } from '/shared/js/sortable.js';
@@ -99,7 +99,7 @@ function row(item, { detail, before, after }) {
     el('div', { className: 'queue-row__body' }, [
       el('div', { className: 'queue-row__name', text: item.filename, title: item.filename }),
       el('div', { className: 'queue-row__detail',
-        text: [detail, item.high_accuracy && 'Higher accuracy'].filter(Boolean).join(' · '),
+        text: [detail, ...optionNames(item)].filter(Boolean).join(' · '),
       }),
     ]),
     ...(after || []),
@@ -132,7 +132,9 @@ function finishedRow(item) {
   const retry = () => act(() => queueApi.retry(item.video_id));
   if (item.status === 'done') {
     return row(item, {
-      detail: plural(item.total_crossings, 'vehicle'),
+      detail: item.predicted
+        ? `About ${plural(item.total_crossings, 'vehicle')} predicted, not a full count`
+        : plural(item.total_crossings, 'vehicle'),
       after: [
         el('a', { className: 'btn btn--secondary btn--sm', text: 'Results', href: `../results/?video_id=${item.video_id}` }),
         removeButton(item),
