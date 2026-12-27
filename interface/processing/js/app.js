@@ -1,6 +1,6 @@
 import { VehicleAIWS } from '/shared/js/ws.js';
 import {
-  queueApi, firstFrameUrl, withStatus, downloadLabel, plural, formatLength, timeLeft,
+  queueApi, firstFrameUrl, withStatus, downloadLabel, plural, formatLength, timeLeft, timeLeftRange,
   clockAfter, optionNames, el, icons,
 } from '/shared/js/queue-api.js';
 import { chimeFor, onSoundChange } from '/shared/js/chime.js';
@@ -195,7 +195,7 @@ function showDoneBy() {
     if (!node.hidden) node.textContent = `${text} ${clockAfter(seconds)}`;
   };
   say($('done-by-text'), timeLeft(current), 'Done by about');
-  say($('queue-done-by'), waiting.length ? timeLeft([...current, ...waiting]) : null, 'All videos done by about');
+  say($('queue-done-by'), waiting.length ? (timeLeftRange([...current, ...waiting]) || [null, null])[1] : null, 'All videos done by about');
 }
 
 function idleMessage() {

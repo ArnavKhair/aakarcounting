@@ -72,7 +72,7 @@ function draftRow(item) {
         className: 'upload-row__detail',
         text: [
           item.duration && `${formatLength(item.duration)} long`,
-          item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds)} to process`,
+          item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds, item.estimate_range)} to process`,
         ].filter(Boolean).join(' · '),
       }),
     ]),

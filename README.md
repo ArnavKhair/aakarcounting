@@ -30,7 +30,7 @@ Or double-click `start.bat`.
 Choose or drop one or more video files (MP4, AVI, MOV, MKV, WebM). They form a queue.
 
 ### 2. Annotate Roads
-A grid shows the first frame of every video. Click one to draw on it. Processing can start once every video has a road area and a counting line. The screen shows the estimated processing time, based on earlier runs on the same computer (`core/estimate.py`).
+A grid shows the first frame of every video. Click one to draw on it. Processing can start once every video has a road area and a counting line. The screen shows the estimated processing time, which is worked out in `core/estimate.py` from earlier runs on the same computer, how fast it is at that moment, and how much it slows down once it is hot. Until the first video is finished, it shows a range.
 
 - **Pen Tool (P):** Draw polygons around road areas
 - **Line Tool (L):** Draw counting lines across each road
@@ -64,6 +64,7 @@ core/
   video_queue.py            The processing queue and its worker thread
   prediction.py             Predicts a whole video from its first part
   estimate.py               How long a video will take on this computer
+  pace.py                   How fast a video is being processed right now, and the effect of heat
   overlay.py                Annotated frame rendering
 models/
   __init__.py               MODEL_REGISTRY

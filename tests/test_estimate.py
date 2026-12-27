@@ -75,8 +75,8 @@ class ProcessingSpeedTest(unittest.TestCase):
         self.assertAlmostEqual(self.speed.seconds_for(VIDEO), 102.5)
 
     def test_a_real_run_replaces_the_speed_test(self):
-        self.speed.set_measured(0.5, 1000, 1000)
-        self.assertEqual(self.speed.seconds_for(VIDEO), 250)
+        self.speed.check(0.5, 1000, 1000)
+        self.assertEqual(self.speed.seconds_for(VIDEO), 275)
         self.speed.add_run(run())
         self.assertEqual(self.speed.seconds_for(VIDEO), 100)
 
@@ -107,6 +107,41 @@ class ProcessingSpeedTest(unittest.TestCase):
         # Without the memory for a second one, it is slower again.
         self.speed.add_run(run())
         self.assertEqual(self.speed.seconds_for(VIDEO), 100)
+
+    def test_a_busy_computer_is_slower(self):
+        speed = {"seconds": 200, "frames": 1000, "check": 0.18, "worked_before": 0}
+        for _ in range(3):
+            self.speed.add_run(run(speed=speed))
+        self.assertAlmostEqual(self.speed.seconds_for(VIDEO), 100, places=0)
+        self.speed.check(0.36, 1000, 1000)
+        self.assertAlmostEqual(self.speed.seconds_for(VIDEO), 200, places=0)
+        # Half of it for a later video: by then it may be over.
+        self.assertAlmostEqual(self.speed.seconds_for(VIDEO, ahead=600), 141.4, places=0)
+
+    def test_time_asleep_is_not_learned(self):
+        self.speed.add_run(run(seconds=36000, speed={"seconds": 200, "frames": 1000}))
+        self.assertEqual(self.speed.seconds_for(VIDEO), 100)
+
+    def test_heat_is_learned_from_two_runs_and_allowed_for(self):
+        def add(slowdown):
+            self.speed.add_run(run(speed={"seconds": 200, "frames": 1000, "check": 0.2,
+                                          "worked_before": 0, "slowdown": slowdown}))
+        self.speed.check(0.2, 1000, 1000)
+        add(1.5)
+        self.assertEqual(self.speed.slowdown(), 1)
+        add(1.3)
+        self.assertEqual(self.speed.slowdown(), 1.3)
+        cold, hot = (self.speed.seconds_for(VIDEO, ahead=ahead) for ahead in (0, 3600))
+        self.assertGreater(hot, cold * 1.15)
+
+    def test_a_range_until_the_first_finished_run(self):
+        self.assertIsNone(self.speed.estimate(VIDEO))
+        self.speed.check(0.2, 1000, 1000)
+        rough = self.speed.estimate(VIDEO)
+        self.assertAlmostEqual(rough["low"], 95)
+        self.assertAlmostEqual(rough["high"], 125)
+        self.speed.add_run(run())
+        self.assertEqual(self.speed.estimate(VIDEO), {"seconds": 100, "low": 100, "high": 100})
 
     def test_learns_from_saved_runs(self):
         with tempfile.TemporaryDirectory() as tmp:

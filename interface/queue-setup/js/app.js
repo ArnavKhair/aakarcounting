@@ -1,6 +1,6 @@
 import {
   queueApi, firstFrameUrl, withStatus, isActive, plural, formatLength, formatEstimate,
-  timeLeft, clockAfter, optionNames, el, icons,
+  timeLeft, timeLeftRange, clockAfter, optionNames, el, icons,
 } from '/shared/js/queue-api.js';
 import { watchForChime } from '/shared/js/chime.js';
 import { makeSortable } from '/shared/js/sortable.js';
@@ -100,7 +100,7 @@ function card(item, index, count) {
         text: [
           item.problem || `Ready, ${plural(item.annotations.length, 'road')}`,
           item.duration && `${formatLength(item.duration)} long`,
-          item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds)} to process`,
+          item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds, item.estimate_range)} to process`,
           ...optionNames(item),
         ].filter(Boolean).join(' · '),
       }),
@@ -126,10 +126,13 @@ function showEstimate(queue, drafts) {
     clearTimeout(showEstimate.timer);
     showEstimate.timer = setTimeout(load, 2000);
   } else if (total !== null) {
-    const ahead = timeLeft(withStatus(queue, 'processing', 'waiting'));
-    estimate.textContent = `Estimated processing time: ${formatEstimate(total)}`
-      + (ahead ? `, after ${formatEstimate(ahead)} for the videos already in the queue` : '')
-      + (ahead === null ? '' : `. Done by about ${clockAfter(ahead + total)} if you start now.`);
+    const queued = withStatus(queue, 'processing', 'waiting');
+    const ahead = timeLeft(queued);
+    // Rather done before the time that was promised than after it.
+    const latest = ahead === null ? null : timeLeftRange([...queued, ...drafts])[1];
+    estimate.textContent = `Estimated processing time: ${formatEstimate(total, timeLeftRange(drafts))}`
+      + (ahead ? `, after ${formatEstimate(ahead, timeLeftRange(queued))} for the videos already in the queue` : '')
+      + (ahead === null ? '' : `. Done by about ${clockAfter(latest)} if you start now.`);
     // The clock moves on while the page is open.
     clearTimeout(showEstimate.timer);
     showEstimate.timer = setTimeout(() => queueApi.get().then((next) => {

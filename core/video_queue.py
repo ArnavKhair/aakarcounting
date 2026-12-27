@@ -25,7 +25,7 @@ import time
 import traceback
 from typing import Callable, Optional
 
-from core import prediction
+from core import pace, prediction
 
 DRAFT = "draft"
 WAITING = "waiting"
@@ -74,7 +74,8 @@ class Run:
     user: a stop ends the run, a pause holds it where it is.
     """
 
-    def __init__(self, queue: "VideoQueue", item: "QueueItem", resume: bool):
+    def __init__(self, queue: "VideoQueue", item: "QueueItem", resume: bool,
+                 worked_before: float = 0.0):
         self._queue = queue
         self._item = item
         # Carry on from the checkpoint of an earlier, stopped run.
@@ -85,8 +86,7 @@ class Run:
         self.stop_event = threading.Event()
         self.pause_event = threading.Event()
         self.resume_event = threading.Event()
-        self._started_at = None
-        self._first_frame = 0
+        self.pace = pace.Pace(worked_before)
         self._paused_at = None
 
     # ── Called by the processor, from the worker thread ──
@@ -95,21 +95,15 @@ class Run:
         self._item.status_text = text
 
     def on_progress(self, frame_num: int, total_frames: int) -> dict:
-        now = time.time()
-        if self._started_at is None:
-            # A resumed run starts part way in. Measuring from the first frame
-            # of this run keeps the speed and the time left honest.
-            self._started_at = now
-            self._first_frame = frame_num
-        elapsed = now - self._started_at
-        fps = (frame_num - self._first_frame) / elapsed if elapsed > 0 else 0
+        self.pace.add(frame_num)
+        left = self.pace.seconds_for(max(total_frames - frame_num, 0))
         percent = frame_num / total_frames * 100 if total_frames > 0 else 0
         self._item.progress = {
             "frame": frame_num,
             "total": total_frames,
             "percent": round(min(percent, 100), 1),
-            "fps": round(fps, 1),
-            "eta_seconds": round(max(total_frames - frame_num, 0) / fps, 1) if fps > 0 else None,
+            "fps": round(self.pace.fps, 1),
+            "eta_seconds": None if left is None else round(left, 1),
         }
         return self._item.progress
 
@@ -122,8 +116,8 @@ class Run:
             self._queue.changed()
 
     def on_resumed(self, frame_num: int, total_frames: int):
-        if self._paused_at is not None and self._started_at is not None:
-            self._started_at += time.time() - self._paused_at
+        if self._paused_at is not None:
+            self.pace.paused_for(time.time() - self._paused_at)
         self._paused_at = None
         with self._queue.lock:
             if self.state in (PAUSING, PAUSED):
@@ -204,7 +198,9 @@ class QueueItem:
 
 class VideoQueue:
     """
-    estimate:  fn(meta, high_accuracy) -> seconds a video will take to process, or None.
+    estimate:  fn(meta, high_accuracy, ahead) -> how long a video will take to
+               process, with "seconds", "low" and "high", or None. ahead is the
+               work in front of it, in seconds.
     process:   fn(item, run) -> summary dict, or None if the run was stopped
                before the end of the video. Anything it raises marks the video
                as failed.
@@ -213,7 +209,7 @@ class VideoQueue:
     """
 
     def __init__(self, process: Callable, on_change: Callable = None,
-                 estimate: Callable = lambda meta, high_accuracy: None):
+                 estimate: Callable = lambda meta, high_accuracy, ahead: None):
         self.lock = threading.RLock()
         self._process = process
         self._on_change = on_change
@@ -223,6 +219,9 @@ class VideoQueue:
         self._items: list[QueueItem] = []
         self._worker: Optional[threading.Thread] = None
         self._run: Optional[Run] = None
+        # How long the computer has been at work without a break, up to when.
+        self._worked = 0.0
+        self._worked_until = 0.0
         # The user stopped the whole queue. Waiting videos stay put until it
         # is started again.
         self._halted = False
@@ -238,6 +237,7 @@ class VideoQueue:
 
     def snapshot(self) -> dict:
         with self.lock:
+            estimates = self._estimates()
             return {
                 "revision": self._revision,
                 "running": self._worker is not None,
@@ -245,13 +245,38 @@ class VideoQueue:
                 "high_accuracy": self._high_accuracy,
                 "prediction": self._prediction,
                 "run_state": self._run.state if self._run else None,
-                "items": [{**item.to_dict(), "estimate_seconds": self._estimate_for(item)}
-                          for item in self._items],
+                "items": [{**item.to_dict(), **estimates[item.video_id]} for item in self._items],
             }
 
-    def _estimate_for(self, item: QueueItem) -> Optional[float]:
-        seconds = self._estimate(item.meta, item.high_accuracy)
-        return None if seconds is None else round(seconds * item.share_to_count, 1)
+    def _estimates(self) -> dict:
+        """For each video, how long it will take: the best guess, and the range
+        that is in. Each comes after the work in front of it."""
+        estimates, ahead = {}, 0.0
+        in_turn = [item for status in (PROCESSING, WAITING, DRAFT) for item in self._with_status(status)]
+        for item in in_turn + [item for item in self._items if item not in in_turn]:
+            found = self._estimate(item.meta, item.high_accuracy, ahead) or {}
+            seconds, *spread = (None if found.get(key) is None else round(found[key] * item.share_to_count, 1)
+                                for key in ("seconds", "low", "high"))
+            estimates[item.video_id] = {
+                "estimate_seconds": seconds, "estimate_range": None if seconds is None else spread}
+            if item in in_turn and seconds is not None:
+                progress = item.progress or {}
+                left = progress.get("eta_seconds") if item.status == PROCESSING else None
+                ahead += seconds * (1 - progress.get("percent", 0) / 100) if left is None else left
+        return estimates
+
+    @property
+    def processing(self) -> bool:
+        with self.lock:
+            return bool(self._with_status(PROCESSING))
+
+    @property
+    def worked(self) -> float:
+        """How long the computer has been at work without a break long enough to
+        cool down, in seconds."""
+        with self.lock:
+            rested = time.time() - self._worked_until
+            return self._worked if rested < pace.HOT_AFTER else 0.0
 
     def changed(self):
         with self.lock:
@@ -444,7 +469,8 @@ class VideoQueue:
                     self.changed()
                     return
                 item = waiting[0]
-                run = self._run = Run(self, item, resume=item.resumable)
+                run = self._run = Run(self, item, resume=item.resumable,
+                                      worked_before=self.worked)
                 item.status = PROCESSING
                 item.resumable = False
                 item.status_text = "Starting..."
@@ -461,6 +487,8 @@ class VideoQueue:
 
             with self.lock:
                 self._run = None
+                self._worked = run.pace.worked_before + run.pace.seconds
+                self._worked_until = time.time()
                 item.status_text = ""
                 if error is not None:
                     item.status = FAILED

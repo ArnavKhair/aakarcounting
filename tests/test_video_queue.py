@@ -139,7 +139,7 @@ class VideoQueueTest(unittest.TestCase):
         self.assertFalse(self.queue.snapshot()["high_accuracy"])
 
     def test_a_prediction_can_be_counted_to_the_end(self):
-        self.queue._estimate = lambda meta, high_accuracy: 300
+        self.queue._estimate = lambda *_: dict.fromkeys(("seconds", "low", "high"), 300)
         self.queue.set_prediction(True)
         self.queue.add("a", {"filename": "a.mp4", "duration": 900})
         self.queue.add("short", {"filename": "short.mp4", "duration": 120})
@@ -324,11 +324,39 @@ class RunProgressTest(unittest.TestCase):
         item = vq.QueueItem("a", {})
         run = vq.Run(vq.VideoQueue(None), item, resume=True)
         self.assertIsNone(run.on_progress(9000, 10000)["eta_seconds"])
-        run._started_at -= 10
+        run.pace._idle -= 10
         progress = run.on_progress(9100, 10000)
         self.assertAlmostEqual(progress["fps"], 10, delta=0.2)
         self.assertAlmostEqual(progress["eta_seconds"], 90, delta=2)
         self.assertEqual(progress["percent"], 91)
+
+
+class EstimatesTest(unittest.TestCase):
+    def test_each_video_comes_after_the_work_in_front_of_it(self):
+        asked = []
+
+        def estimate(meta, high_accuracy, ahead):
+            asked.append((meta["n"], ahead))
+            return {"seconds": 100, "low": 90, "high": 120} if meta["n"] != "c" else None
+
+        queue = vq.VideoQueue(None, estimate=estimate)
+        for n in "abcd":
+            queue.add(n, {"n": n})
+        queue._items[2].status = vq.PROCESSING      # no estimate, but timed as it goes
+        queue._items[2].progress = {"percent": 50, "eta_seconds": 30}
+        queue._items[1].status = vq.WAITING
+        asked.clear()
+        items = queue.snapshot()["items"]
+        self.assertEqual(asked, [("c", 0), ("b", 0), ("a", 100), ("d", 200)])
+        self.assertEqual(items[0]["estimate_range"], [90, 120])
+        self.assertEqual((items[2]["estimate_seconds"], items[2]["estimate_range"]), (None, None))
+
+    def test_a_computer_cools_down_after_a_break(self):
+        queue = vq.VideoQueue(None)
+        queue._worked, queue._worked_until = 900, time.time() - 10
+        self.assertEqual(queue.worked, 900)
+        queue._worked_until -= 600
+        self.assertEqual(queue.worked, 0)
 
 
 if __name__ == "__main__":

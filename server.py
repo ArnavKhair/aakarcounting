@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 import sys
 import tempfile
 import threading
@@ -211,8 +212,9 @@ def upload_video(file: UploadFile = File(...)):
         ).start()
 
     video_queue.add(video_id, meta)
-    if not processing_speed.known:
-        threading.Thread(target=_test_speed, args=(first_frame_path,), daemon=True).start()
+    # Making a preview slows everything down, so the speed is measured again after it.
+    if original_playable or not processing_speed.known:
+        threading.Thread(target=_test_speed, args=(video_id,), daemon=True).start()
     return meta
 
 
@@ -260,12 +262,14 @@ def _make_preview(video_id: str, src: Path, dest: Path, video_codec: str):
         except Exception as exc:
             meta["preview_failed"] = True
             print(f"[Preview] Could not prepare a preview for {video_id}: {exc}")
+            _test_speed(video_id)
             return
         if video_id not in video_store:
             dest.unlink(missing_ok=True)
             return
         meta["preview_ready"] = True
     print(f"[Preview] Ready for {video_id}")
+    _test_speed(video_id)
 
 
 def _delete_upload(video_id: str):
@@ -790,25 +794,42 @@ processing_speed = ProcessingSpeed()
 processing_speed.load(OUTPUT_DIR)
 
 
-def _test_speed(frame_path: Path):
-    """Get the first estimate after a start: load the model, which tells which
-    earlier runs to go by, and if there are none, time it on one frame. Takes
-    a few seconds; the first run waits for it, as both use the model."""
+# On an M2 Pro, estimates from this many were 4% off on average and 6% at worst, and
+# from 7 frames 6% and 13%.
+_FRAMES_TO_TIME = 30
+_SECONDS_TO_TIME = 2   # enough on a slow computer
+
+
+def _time_detector(model, frame_path, high_accuracy: bool, worked: float) -> Optional[float]:
+    """Measure how fast the computer is at this moment, in a second or two.
+
+    Call with _model_lock held, and never while a video is being processed: the
+    two would slow each other down."""
+    frame = cv2.imread(str(frame_path)) if frame_path else None
+    if frame is None:
+        return None
+    model.detect(frame)   # the first call also sets the model up
+    times = []
+    for _ in range(_FRAMES_TO_TIME):
+        started = time.perf_counter()
+        model.detect(frame)
+        times.append(time.perf_counter() - started)
+        if sum(times) > _SECONDS_TO_TIME:
+            break
+    h, w = frame.shape[:2]
+    return processing_speed.check(statistics.median(times), w, h, high_accuracy, worked)
+
+
+def _test_speed(video_id: str):
+    """Bring the estimates up to date with what the computer is up to now. The
+    first time it also loads the model, which takes a few seconds. A run that is
+    started meanwhile waits for it, as both use the model."""
+    meta = video_store.get(video_id)
     try:
         with _model_lock:
-            model = _get_model()
-            if processing_speed.known:
-                video_queue.changed()
-                return
-            frame = cv2.imread(str(frame_path))
-            model.detect(frame)   # the first call also sets the model up
-            times = []
-            for _ in range(3):
-                started = time.perf_counter()
-                model.detect(frame)
-                times.append(time.perf_counter() - started)
-            h, w = frame.shape[:2]
-            processing_speed.set_measured(sorted(times)[1], w, h)
+            if meta is None or video_queue.processing:
+                return  # removed, or timed as it goes
+            _time_detector(_get_model(), meta["first_frame_path"], False, video_queue.worked)
         video_queue.changed()
     except Exception as exc:
         # Only the estimate is lost. A model that will not load is reported
@@ -907,6 +928,14 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
         on_status("Loading model...")
         with _model_lock:
             model = _get_model(item.high_accuracy)
+            try:
+                check = _time_detector(model, meta.get("first_frame_path"), item.high_accuracy,
+                                       run.pace.worked_before)
+            except Exception as exc:  # only the estimates are worse without it
+                print(f"[Estimate] The speed test failed: {exc}")
+                check = None
+        run.pace.expected_slowdown = processing_speed.slowdown(item.high_accuracy)
+        video_queue.changed()
         on_status("Processing...")
 
         single_result = processor.run_single_model(
@@ -939,6 +968,12 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
         print(f"[Processing] {video_id} stopped by the user")
         return None
 
+    # What the estimates learn from it. The time leaves out pauses and sleep.
+    single_result["speed"] = {
+        "seconds": round(run.pace.seconds, 2), "frames": run.pace.frames,
+        "check": check, "worked_before": round(run.pace.worked_before, 1),
+        "slowdown": run.pace.slowdown,
+    }
     return _publish_results(item, model.name, single_result, road_labels, output_dir, share)
 
 
@@ -1002,7 +1037,7 @@ def _publish_results(item: QueueItem, model_name: str, single_result: dict,
 video_queue = VideoQueue(
     _process_video,
     on_change=lambda snapshot: broadcaster.send("queue", snapshot),
-    estimate=processing_speed.seconds_for,
+    estimate=processing_speed.estimate,
 )
 
 

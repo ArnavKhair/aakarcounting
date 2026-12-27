@@ -10,6 +10,24 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- Estimated processing times now take into account what the computer is dealing with. The software measures its speed for a second or two when you add a video and again when a video starts, so other open programs and battery power are included. Until the first video is finished on a computer, you see a range, such as "about 35 to 45 min", instead of one number that looks more certain than it is.
+- Heat is taken into account as well. Laptops often slow down after a few minutes of hard work. The software learns by how much from finished videos, and allows for it in the estimates after two long videos that each started on a cool computer.
+
+### Fixed
+
+- The time left on the processing screen now follows the speed of the last three minutes instead of the average since the start, so it catches up sooner when the computer slows down or speeds up.
+- Time that the computer was asleep no longer counts as processing time in the estimates.
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.8
 
 ### What's added

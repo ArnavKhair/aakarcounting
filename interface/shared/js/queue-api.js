@@ -71,8 +71,14 @@ export function formatLength(seconds) {
   return `${s}s`;
 }
 
-/** An estimate, no more exact than it deserves: "about 25 min". */
-export function formatEstimate(seconds) {
+/** An estimate, no more exact than it deserves: "about 25 min", or "about 35 to
+ *  45 min" when this computer has not shown yet what it can keep up. */
+export function formatEstimate(seconds, range = null) {
+  if (range && range[1] > range[0] && range[1] >= 120) {
+    const minutes = range.map(end => Math.max(1, Math.round(end / 60)));
+    if (minutes[1] < 60) return `about ${minutes[0]} to ${minutes[1]} min`;
+    return `${formatEstimate(range[0])} to ${formatEstimate(range[1]).replace('about ', '')}`;
+  }
   if (seconds < 60) return 'under a minute';
   const minutes = Math.ceil(seconds / 60);
   if (minutes < 60) return `about ${minutes} min`;
@@ -84,14 +90,20 @@ export function formatEstimate(seconds) {
 
 /** Processing time still ahead for these videos together, in seconds. Null
  *  while any of them has no estimate: a total without it would mislead. */
-export function timeLeft(items) {
+export function timeLeft(items, estimate = item => item.estimate_seconds) {
   if (items.some(item => item.estimate_seconds === null)) return null;
   return items.reduce((sum, item) => {
     const progress = item.progress || { percent: 0, eta_seconds: null };
     // The video being processed is timed as it goes, which beats an estimate.
     const live = item.status === 'processing' ? progress.eta_seconds : null;
-    return sum + (live ?? item.estimate_seconds * (1 - progress.percent / 100));
+    return sum + (live ?? estimate(item) * (1 - progress.percent / 100));
   }, 0);
+}
+
+/** The least and the most that can be, for formatEstimate(). */
+export function timeLeftRange(items) {
+  if (items.some(item => item.estimate_seconds === null)) return null;
+  return [0, 1].map(end => timeLeft(items, item => item.estimate_range[end]));
 }
 
 /** A time of day: "6:05 PM". */
