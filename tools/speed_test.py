@@ -74,15 +74,26 @@ def measure(model, video, seconds: float) -> tuple:
     class TimedFeed(processor.FrameFeed):
         __next__ = timed("waiting", processor.FrameFeed.__next__)
 
+    start_helper = model.start_helper
+
+    def ready_helper():
+        """In the app it joins after a few seconds. Here it is there from the start."""
+        helper = start_helper()
+        if helper is not None:
+            helper.wait(60)
+        return helper
+
     open_video = processor.open_video
     with tempfile.TemporaryDirectory() as folder, \
             mock.patch.object(processor, "FrameFeed", TimedFeed), \
             mock.patch.object(processor, "open_video",
                               lambda path: _TimedVideo(open_video(path), timed)), \
+            mock.patch.object(model, "start_helper", ready_helper), \
             mock.patch.object(model, "detect", timed("finding vehicles", model.detect)):
         # The preview is drawn as well, as it is in the app.
-        processor.run_single_model(model, str(video), folder, progress_callback=on_progress,
-                                   frame_callback=lambda *frame: None, stop_event=stop)
+        result = processor.run_single_model(
+            model, str(video), folder, progress_callback=on_progress,
+            frame_callback=lambda *frame: None, stop_event=stop)
     if len(times) <= WARM_UP_FRAMES + 1:
         raise SystemExit("The video is too short to measure anything.")
 
@@ -90,6 +101,8 @@ def measure(model, video, seconds: float) -> tuple:
     average = {step: (spent[step] - at_start["spent"][step]) * 1000
                / max(calls[step] - at_start["calls"][step], 1) for step in spent}
     # Counting is what the main loop does when it is not waiting for a frame.
+    # Two detectors take turns, so together they need half the time for a frame.
+    average["finding vehicles"] /= result["detectors"]
     average["counting"] = max(0.0, total * 1000 / frames - average.pop("waiting"))
     return frames, total, average
 

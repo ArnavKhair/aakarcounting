@@ -731,7 +731,7 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
 
     # Works ahead of the loop below, which alone decides what has been counted:
     # on a stop, the frames read ahead are dropped and read again on resuming.
-    feed = FrameFeed(cap, model.detect)
+    feed = FrameFeed(cap, model.detect, helper=model.start_helper())
     try:
         while True:
             if stop_event and stop_event.is_set():
@@ -957,6 +957,8 @@ def run_single_model(model: BaseModel, video_path: str, output_dir: str,
         row["frame"] *= step
     _write_crossings(crossings_csv, counted)
 
+    # For the estimates: a run that had help says little about one that has none.
+    result["detectors"] = 2 if feed.helped > frame_num / 4 else 1
     result["csv_path"] = detections_csv
     result["crossings_csv_path"] = crossings_csv
     return result

@@ -51,6 +51,19 @@ COUNTING_FPS = 15
 # Detector input dimensions must be a multiple of this.
 STRIDE = 32
 
+# Let a second detector take turns with the first (models/_helper.py). The counts are
+# the same. Only on Apple's chip, the one it was tried on. On an M2 Pro:
+#
+#                             frames a second   processor   graphics chip   memory
+#     one detector                         29          4%             80%   1.6 GB
+#     two detectors                        41          7%             92%   3.1 GB
+#
+# It starts only with this much memory free, in GB, and stops when less than the second
+# number is left, because a computer that is short of memory slows down altogether.
+SECOND_DETECTOR = True
+HELPER_START_GB = 2.5
+HELPER_STOP_GB = 1.0
+
 
 # --- Tracking --------------------------------------------------------------
 

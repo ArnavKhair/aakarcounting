@@ -12,7 +12,7 @@ from ultralytics import YOLO
 from core import config
 from core.base import BaseModel, Detection
 from core.paths import WEIGHTS_DIR, ensure_weights_dir
-from models import _openvino
+from models import _helper, _openvino
 from models._boxes import drop_repeated_heavy
 from models._device import pick_device
 
@@ -90,6 +90,17 @@ class UltralyticsModel(BaseModel):
                 self._model, self._runs_on = _openvino.load(self.weights_path)
             except Exception as error:  # slower, but it works
                 print(f"  OpenVINO cannot be used, staying with PyTorch: {error}")
+
+    def start_helper(self):
+        # Only where it was measured to help. An NVIDIA card may differ.
+        if self._device != "mps":
+            return None
+        return _helper.start({
+            "repo_id": self._repo_id, "filename": self._filename,
+            "model_name": self._model_name, "local_name": self._local_name,
+            "conf": self._conf, "one_box_per_vehicle": self._one_box_per_vehicle,
+            "device": self._device, "input_size": self._input_size,
+        }, self.make_detection)
 
     def detect(self, frame) -> list[Detection]:
         if self._model is None:

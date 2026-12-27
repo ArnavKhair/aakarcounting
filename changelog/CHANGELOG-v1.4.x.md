@@ -10,6 +10,22 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- Videos are processed about a third faster on Macs with an Apple chip, with the same counts. Two copies of the part that finds vehicles now take turns on the frames of a video. This needs about 1.5 GB more memory. It is only used when enough memory is free, and stops by itself when memory runs low, so other programs stay usable. It does not apply when **Higher accuracy** is on.
+
+### Fixed
+
+- None
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.6
 
 ### What's added

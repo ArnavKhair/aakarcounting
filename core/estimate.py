@@ -14,6 +14,9 @@ Another model, or the same one on the graphics chip instead of the processor,
 has a speed of its own, so only runs made the way the app works now count. The
 same goes for runs made with another limit on the picture size.
 
+Runs with a second detector (models/_helper.py) are faster than runs without one,
+so only those like the latest run are used. "Higher accuracy" never has one.
+
 With "Higher accuracy" on, every frame is counted, by the settings in accurate/.
 """
 import json
@@ -44,9 +47,10 @@ def _megapixels(width: int, height: int, high_accuracy: bool = False) -> float:
 class ProcessingSpeed:
     def __init__(self):
         # (model, device, largest picture) -> oldest first, for each run
-        # ((width, height) of the video, seconds per megapixel)
+        # ((width, height) of the video, seconds per megapixel, detectors)
         self._all_runs: dict[tuple, list[tuple]] = {}
         self._measured: dict[tuple, float] = {}  # from a speed test
+        self._detectors = 1                      # in the latest run
         self._runs_on: tuple = (None, None)      # model and device of the app now
 
     def use(self, model_name: str, device: str):
@@ -81,8 +85,12 @@ class ProcessingSpeed:
             if seconds >= MIN_RUN_SECONDS and megapixels > 0:
                 # Runs from before the device was recorded were on the processor.
                 setup = (name, run.get("device", "cpu"), run.get("largest_picture"))
+                detectors = run.get("detectors", 1)
+                if not summary.get("high_accuracy"):
+                    self._detectors = detectors
                 runs = self._all_runs.get(setup, [])
-                self._all_runs[setup] = [*runs, ((width, height), seconds / megapixels)][-RECENT_RUNS:]
+                self._all_runs[setup] = [
+                    *runs, ((width, height), seconds / megapixels, detectors)][-RECENT_RUNS:]
         except (KeyError, ValueError, TypeError, AttributeError, StopIteration):
             pass
 
@@ -101,11 +109,13 @@ class ProcessingSpeed:
         runs = self._all_runs.get(setup, [])
         if megapixels <= 0 or not (runs or setup in self._measured):
             return None
+        detectors = 1 if high_accuracy else self._detectors
+        runs = [run for run in runs if run[2] == detectors] or runs
         # The median: one run made while the computer was busy, or paused
         # overnight, should not move the estimate.
         size = (meta.get("width"), meta.get("height"))
-        rates = ([rate for run_size, rate in runs if run_size == size]
-                 or [rate for _, rate in runs]
+        rates = ([rate for run_size, rate, _ in runs if run_size == size]
+                 or [rate for _, rate, _ in runs]
                  or [self._measured[setup]])
         rate = statistics.median(rates)
         return round(megapixels * rate, 1)

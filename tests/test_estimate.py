@@ -98,6 +98,16 @@ class ProcessingSpeedTest(unittest.TestCase):
         self.speed.add_run(run())
         self.assertIsNone(self.speed.seconds_for({**VIDEO, "frames": 0}))
 
+    def test_runs_with_and_without_a_second_detector_are_kept_apart(self):
+        for _ in range(3):
+            self.speed.add_run(run())
+        self.speed.add_run(run(seconds=140, detectors=2))
+        self.assertEqual(self.speed.seconds_for(VIDEO), 70)
+        self.assertEqual(self.speed.seconds_for(VIDEO, True), 100)
+        # Without the memory for a second one, it is slower again.
+        self.speed.add_run(run())
+        self.assertEqual(self.speed.seconds_for(VIDEO), 100)
+
     def test_learns_from_saved_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, text in (("a", json.dumps(run())), ("b", "not json"), ("c", "[]")):

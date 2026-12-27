@@ -69,6 +69,7 @@ models/
   __init__.py               MODEL_REGISTRY
   _device.py                Picks the graphics chip when there is one
   _boxes.py                 One box per vehicle
+  _helper.py                A second detector that shares the frames, on Apple's chip
   _openvino.py              Faster detection without an NVIDIA card or Apple's chip
   _ultralytics.py           Shared YOLO loading + inference
   yolov11s_uvh26.py         YOLOv11-S (14 Indian vehicle types)
@@ -91,6 +92,8 @@ tools/
 Model weights are not in the repo. Each model downloads its own from HuggingFace on first use into `models/weights/`.
 
 The model runs on an NVIDIA card or Apple's graphics chip when there is one. Otherwise it runs with OpenVINO, on the graphics built into an Intel processor or on the processor itself, whichever is faster.
+
+On Apple's chip, a second detector takes turns with the first when at least 2.5 GB of memory is free. This is about a third faster, gives the same counts, and needs about 1.5 GB more memory. It stops by itself when memory runs low. To switch it off, set `SECOND_DETECTOR = False` in `core/config.py`. Processing two videos at once was tried too and is no faster, so videos still run one after another.
 
 To see how fast a computer is, close other programs and run:
 

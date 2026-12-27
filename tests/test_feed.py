@@ -71,5 +71,70 @@ class FrameFeedTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1)
 
 
+class FakeHelper:
+    """Takes a while to find what the app's own detector finds."""
+
+    def __init__(self, stops_at=None, loads=True):
+        self.stops_at, self.loads = stops_at, loads
+        self.stopped = self.closed = False
+
+    def wait(self, seconds):
+        if not self.loads:
+            time.sleep(seconds)
+        return self.loads
+
+    def detect(self, frame):
+        if self.stopped or (self.stops_at is not None and frame >= self.stops_at):
+            raise RuntimeError("it stopped")
+        time.sleep(0.003)
+        return [frame * 10]
+
+    def stop(self):
+        self.stopped = True
+
+    def close(self):
+        self.closed = True
+
+
+class HelpedFeedTest(unittest.TestCase):
+    def feed(self, video, helper):
+        self.at_once = 0
+
+        def detect(frame):
+            self.at_once += 1
+            self.assertEqual(self.at_once, 1, "two frames at once in the app's own detector")
+            time.sleep(0.002)
+            self.at_once -= 1
+            return [frame * 10]
+        feed = FrameFeed(video, detect, helper=helper)
+        self.addCleanup(feed.close)
+        return feed
+
+    def test_the_order_is_kept_and_both_do_their_part(self):
+        feed = self.feed(FakeVideo(200), FakeHelper())
+        self.assertEqual(list(feed), [(n, [n * 10]) for n in range(200)])
+        self.assertIsNone(next(feed, None))
+        self.assertGreater(feed.helped, 40)
+        self.assertLess(feed.helped, 160)
+
+    def test_nothing_is_lost_when_the_helper_stops(self):
+        feed = self.feed(FakeVideo(100), FakeHelper(stops_at=20))
+        self.assertEqual(list(feed), [(n, [n * 10]) for n in range(100)])
+        self.assertLess(feed.helped, 21)
+
+    def test_a_helper_that_never_loads(self):
+        feed = self.feed(FakeVideo(50), FakeHelper(loads=False))
+        self.assertEqual(len(list(feed)), 50)
+        self.assertEqual(feed.helped, 0)
+
+    def test_closing_part_way_ends_the_helper(self):
+        helper, before = FakeHelper(), threading.active_count()
+        feed = self.feed(FakeVideo(500), helper)
+        next(feed)
+        feed.close()
+        self.assertTrue(helper.stopped and helper.closed)
+        self.assertEqual(threading.active_count(), before)
+
+
 if __name__ == "__main__":
     unittest.main()
