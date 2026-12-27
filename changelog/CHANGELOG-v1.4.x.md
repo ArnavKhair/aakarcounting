@@ -10,6 +10,23 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- None
+
+### Fixed
+
+- Uploaded videos no longer pile up on the disk. The software keeps a copy of each video while it is open, but a crash, a force quit or closing the terminal window left those copies behind, often several GB each time. They are now also removed when the terminal window is closed on a Mac or Linux, and anything still left over is removed the next time the software starts. Your own videos and results are not touched.
+- Previewing the counting lines is lighter, most of all on 4K videos. The picture saved for troubleshooting is much smaller, and only the 10 most recent previews keep their pictures.
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.7
 
 ### What's added

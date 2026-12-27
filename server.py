@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from core import final_results, prediction
+from core import final_results, prediction, uploads
 from core.estimate import ProcessingSpeed
 from core.media import create_preview, is_browser_playable, probe_video
 from core.video_queue import DONE, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
@@ -43,7 +43,8 @@ FINAL_RESULTS_DIR = PROJECT_ROOT / "Final Results"
 CHANGELOG_DIR = PROJECT_ROOT / "changelog"
 
 # Temp directory for uploaded videos
-UPLOAD_DIR = Path(tempfile.mkdtemp(prefix="vcai_uploads_"))
+_upload_folder = uploads.UploadFolder()
+UPLOAD_DIR = _upload_folder.path
 
 _SEMVER_HEADING = re.compile(
     r"^\s{0,3}#{1,6}\s+.*?\bv?(\d+)\.(\d+)\.(\d+)\b",
@@ -360,6 +361,22 @@ def _render_processing_view(meta: dict, annotations: list, time_s: float):
 
 DEBUG_DIR = PROJECT_ROOT / "debug"
 
+# The pictures are only of use soon after a problem. report.json is small and
+# stays, because tools/ reads the counting lines from it.
+DEBUG_PICTURES_KEPT = 10
+DEBUG_PICTURES = ("drawing.jpg", "drawing.png", "processing_view.jpg")
+DEBUG_PICTURE_MAX_WIDTH = 1600
+
+
+def _remove_old_debug_pictures():
+    folders = sorted((p for p in DEBUG_DIR.iterdir() if p.is_dir()), reverse=True)
+    for folder in folders[DEBUG_PICTURES_KEPT:]:
+        for name in DEBUG_PICTURES:
+            try:
+                (folder / name).unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"[Debug] Could not delete {folder.name}/{name}: {exc}")
+
 
 @app.post("/api/debug/snapshot/{video_id}")
 def debug_snapshot(video_id: str, payload: dict = Body(...)):
@@ -367,8 +384,8 @@ def debug_snapshot(video_id: str, payload: dict = Body(...)):
 
     Written when the user opens the preview, so a mismatch on someone's
     machine can be inspected from the files instead of described:
-      drawing.png          -- the drawing canvas exactly as the browser had it
-      processing_view.jpg  -- the server's render of the same moment
+      drawing.jpg          -- the drawing canvas as the browser had it, scaled down
+      processing_view.jpg  -- the server's render of the same moment, scaled down
       report.json          -- browser geometry, clicks, annotations, video info
     """
     import datetime
@@ -380,15 +397,20 @@ def debug_snapshot(video_id: str, payload: dict = Body(...)):
     out = DEBUG_DIR / f"{stamp}_{video_id}"
     os.makedirs(out, exist_ok=True)
 
-    canvas_url = payload.pop("canvas_png", None) or ""
-    if canvas_url.startswith("data:image/png;base64,"):
-        with open(out / "drawing.png", "wb") as f:
+    canvas_url = payload.pop("canvas_jpeg", None) or ""
+    if canvas_url.startswith("data:image/jpeg;base64,"):
+        with open(out / "drawing.jpg", "wb") as f:
             f.write(base64.b64decode(canvas_url.split(",", 1)[1]))
 
     annotations = payload.get("annotations") or []
     try:
         annotated, info = _render_processing_view(meta, annotations, payload.get("time") or 0.0)
-        cv2.imwrite(str(out / "processing_view.jpg"), annotated)
+        h, w = annotated.shape[:2]
+        if w > DEBUG_PICTURE_MAX_WIDTH:
+            size = (DEBUG_PICTURE_MAX_WIDTH, round(h * DEBUG_PICTURE_MAX_WIDTH / w))
+            annotated = cv2.resize(annotated, size, interpolation=cv2.INTER_AREA)
+        cv2.imwrite(str(out / "processing_view.jpg"), annotated,
+                    [cv2.IMWRITE_JPEG_QUALITY, 85])
     except Exception as exc:
         info = {"error": str(exc)}
 
@@ -411,6 +433,7 @@ def debug_snapshot(video_id: str, payload: dict = Body(...)):
     }
     with open(out / "report.json", "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, default=str)
+    _remove_old_debug_pictures()
     print(f"[Debug] Snapshot saved to {out}")
     return {"saved": str(out)}
 
@@ -1043,17 +1066,29 @@ import atexit
 def _cleanup():
     """Remove temp upload directory on exit."""
     try:
-        shutil.rmtree(UPLOAD_DIR, ignore_errors=True)
+        _upload_folder.remove()
     except Exception:
         pass
 
 atexit.register(_cleanup)
 
 
+def remove_old_uploads():
+    """Free the space of videos that earlier runs left behind. In the
+    background, because it can be many gigabytes. Called when the app starts
+    and not on import, so that a test or a tool never deletes anything."""
+    def work():
+        freed = uploads.remove_leftovers()
+        if freed:
+            print(f"[Cleanup] Removed {freed / 1e9:.1f} GB of old uploaded videos")
+    threading.Thread(target=work, daemon=True).start()
+
+
 # ── Entry point ────────────────────────────────────────────────────────────
 
 def start_server(port: int = 8080):
     """Start the FastAPI server (blocking)."""
+    remove_old_uploads()
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
 
 

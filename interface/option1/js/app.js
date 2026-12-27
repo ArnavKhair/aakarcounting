@@ -321,8 +321,17 @@ class App {
           catch (_) { return false; }
         }),
       };
-      let canvasPng = null;
-      try { canvasPng = c.toDataURL('image/png'); } catch (err) { client.canvasExportError = String(err); }
+      // Scaled down: a full 4K picture is 10 MB and holds up the page while it
+      // is made. The exact numbers are in the report.
+      let canvasJpeg = null;
+      try {
+        const small = document.createElement('canvas');
+        const scale = Math.min(1, 1600 / c.width);
+        small.width = Math.round(c.width * scale);
+        small.height = Math.round(c.height * scale);
+        small.getContext('2d').drawImage(c, 0, 0, small.width, small.height);
+        canvasJpeg = small.toDataURL('image/jpeg', 0.85);
+      } catch (err) { client.canvasExportError = String(err); }
 
       fetch(`/api/debug/snapshot/${this._videoId}`, {
         method: 'POST',
@@ -332,7 +341,7 @@ class App {
           clicks: this._clicks || [],
           annotations: this._collectAnnotations(),
           time: v.currentTime || 0,
-          canvas_png: canvasPng,
+          canvas_jpeg: canvasJpeg,
         }),
       }).catch(err => console.error('[Debug] snapshot failed:', err));
     } catch (err) {
