@@ -3,7 +3,12 @@ import {
 } from '/shared/js/queue-api.js';
 import { watchForChime } from '/shared/js/chime.js';
 
-const EXTENSIONS = ['.mp4', '.avi', '.mov', '.mkv', '.webm'];
+// The same list as EXTENSIONS in core/cctv.py.
+const EXTENSIONS = [
+  '.mp4', '.avi', '.mov', '.mkv', '.webm', '.m4v', '.3gp', '.asf', '.wmv', '.flv', '.vob', '.dat',
+  '.mjpg', '.mjpeg', '.dav', '.h264', '.264', '.avc', '.h265', '.265', '.hevc', '.ts', '.mts', '.m2ts',
+  '.ps', '.mpg', '.mpeg', '.ifv', '.lvf',
+];
 const LARGE_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 
 const fileInput = document.getElementById('file-input');
@@ -18,6 +23,8 @@ const prediction = document.getElementById('prediction');
 const queueLink = document.getElementById('queue-link');
 const queueLinkText = document.getElementById('queue-link-text');
 const errorBanner = document.getElementById('error-banner');
+
+fileInput.accept = ['video/*', ...EXTENSIONS].join(',');
 
 // Videos already on the server, waiting to be set up.
 let drafts = [];
@@ -140,7 +147,8 @@ function addFiles(files) {
     else rejected.push(file.name);
   }
   if (rejected.length) {
-    showError(`Not a supported video format: ${rejected.join(', ')}`);
+    showError(`Not a supported video format: ${rejected.join(', ')}. If it comes from a CCTV recorder, `
+      + "open it in the recorder's own player and export it as MP4 or AVI.");
   }
   render();
   uploadNext();

@@ -10,6 +10,23 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- Recordings straight from a CCTV recorder can now be added without converting them first. This includes `.dav` files from Dahua and brands that use its recorders, such as many from CP Plus, `.h264` and `.h265` files from recorders that work with the XMEye app, and TS, ASF, MPG, FLV and several other formats. The pictures are not changed, and it takes about as long as copying the file.
+- When a file cannot be read, the message now says what to do: export it as MP4 or AVI in the recorder's own player.
+
+### Fixed
+
+- Hikvision recordings that are named `.mp4` but are not real MP4 files now show the right length, and can be played on the drawing screen at once.
+
+### What's removed
+
+- None
+
+---
+
 ## v1.4.9
 
 ### What's added

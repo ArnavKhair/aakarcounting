@@ -27,7 +27,20 @@ Or double-click `start.bat`.
 ## How It Works
 
 ### 1. Add Videos
-Choose or drop one or more video files (MP4, AVI, MOV, MKV, WebM). They form a queue.
+Choose or drop one or more video files. They form a queue. Besides MP4, AVI, MOV, MKV and WebM, recordings straight from a CCTV recorder work:
+
+| Files | Where they come from |
+|---|---|
+| `.dav` | Dahua, and brands that sell its recorders, such as many from CP Plus |
+| `.mp4`, `.mpg`, `.ps` | Hikvision. Its `.mp4` files are often not real MP4 files |
+| `.h264`, `.264`, `.h265`, `.265`, `.hevc`, `.avc` | Recorders that work with the XMEye app, and raw video |
+| `.ts`, `.mts`, `.m2ts` | Uniview and others |
+| `.asf`, `.wmv`, `.flv`, `.3gp`, `.m4v`, `.mpeg`, `.vob`, `.mjpg`, `.mjpeg` | Various recorders and cameras |
+| `.ifv`, `.lvf`, `.dat` | Some older recorders |
+
+These are put into an ordinary MP4 or MKV file during the upload (`core/cctv.py`). The pictures stay the same. Longer pauses in a recording are taken out, so times in the results count from the start of the video without them.
+
+Formats that only the manufacturer's own player opens do not work, such as Genetec's `.g64x`, Digital Watchdog's `.psf`, encrypted files and Hikvision recordings from around 2010. Export those as MP4 or AVI in that player.
 
 ### 2. Annotate Roads
 A grid shows the first frame of every video. Click one to draw on it. Processing can start once every video has a road area and a counting line. The screen shows the estimated processing time, which is worked out in `core/estimate.py` from earlier runs on the same computer, how fast it is at that moment, and how much it slows down once it is hot. Until the first video is finished, it shows a range.
@@ -59,6 +72,7 @@ core/
   base.py                   BaseModel interface
   taxonomy.py               Canonical vehicle classes
   processor.py              Detection → tracking → counting pipeline
+  cctv.py                   Turns files from CCTV recorders into ordinary videos
   video.py                  Opens a video, on a Mac with the part made for it
   feed.py                   Reads and detects ahead, so that the steps overlap
   video_queue.py            The processing queue and its worker thread

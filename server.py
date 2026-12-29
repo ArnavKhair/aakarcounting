@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from core import final_results, prediction, uploads
+from core import cctv, final_results, prediction, uploads
 from core.estimate import ProcessingSpeed
 from core.media import create_preview, is_browser_playable, probe_video
 from core.video_queue import DONE, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
@@ -138,16 +138,24 @@ def upload_video(file: UploadFile = File(...)):
     Not async: copying and probing a large file here would otherwise hold up
     the live view of the video being processed at the same time.
     """
-    allowed = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
     ext = Path(file.filename or "video.mp4").suffix.lower()
-    if ext not in allowed:
-        raise HTTPException(400, f"Unsupported format: {ext}")
+    if ext not in cctv.EXTENSIONS:
+        raise HTTPException(400, f"{ext or 'Such'} files are not supported. {cctv.EXPORT_HINT}")
 
     video_id = uuid.uuid4().hex[:12]
     dest = UPLOAD_DIR / f"{video_id}{ext}"
 
     with open(dest, "wb") as f:
         shutil.copyfileobj(file.file, f)
+
+    # Recordings from CCTV recorders become ordinary videos here, so nothing
+    # after this has to deal with them.
+    try:
+        dest = cctv.make_ordinary(dest)
+    except cctv.UnreadableVideo as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(400, str(exc))
+    ext = dest.suffix
 
     # Extract metadata with OpenCV
     cap = cv2.VideoCapture(str(dest))
