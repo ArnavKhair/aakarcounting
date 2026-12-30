@@ -397,6 +397,27 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
     return folder
 
 
+def remove_leftovers(work_dir):
+    """Delete what a run that will not be carried on left in its working folder:
+    its checkpoint and its logs. A video that was stopped, failed or was only
+    predicted has them, and the logs of a long one are large.
+
+    The logs of a finished run without a Final Results folder are its only
+    ones, so they stay.
+    """
+    work_dir = Path(work_dir)
+    summary = work_dir / SUMMARY_NAME
+    try:
+        if summary.exists() and not json.loads(summary.read_text(encoding="utf-8")).get("results_folder"):
+            return
+        for pattern in ("checkpoint.json*", "vehicle_counts_*.csv", "crossings_*.csv"):
+            for path in work_dir.glob(pattern):
+                path.unlink()
+    except (OSError, ValueError, AttributeError) as exc:
+        print(f"[Cleanup] Could not clean up {work_dir.name}: {exc}")
+    remove_if_empty(work_dir)
+
+
 def remove_if_empty(*folders):
     for folder in folders:
         try:

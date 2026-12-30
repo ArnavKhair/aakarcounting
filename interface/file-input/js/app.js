@@ -197,10 +197,9 @@ function send(upload) {
     xhr.onerror = () => reject(new Error('Upload failed: could not reach the server'));
     xhr.onabort = () => reject(new Error('Cancelled'));
 
-    const form = new FormData();
-    form.append('file', upload.file);
-    xhr.open('POST', '/upload');
-    xhr.send(form);
+    // The file on its own, not in a form: the server then writes it only once.
+    xhr.open('POST', `/upload?filename=${encodeURIComponent(upload.file.name)}`);
+    xhr.send(upload.file);
   });
 }
 

@@ -12,7 +12,6 @@ import base64
 import json
 import os
 import re
-import shutil
 import statistics
 import sys
 import tempfile
@@ -21,19 +20,21 @@ import time
 import uuid
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import cv2
 import uvicorn
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.requests import ClientDisconnect
 
 from core import cctv, final_results, prediction, uploads
 from core.estimate import ProcessingSpeed
 from core.media import create_preview, is_browser_playable, probe_video
-from core.video_queue import DONE, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
+from core.video_queue import DONE, PROCESSING, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
 
 # ── Paths ──────────────────────────────────────────────────────────────────
 
@@ -70,13 +71,6 @@ def get_latest_version() -> Optional[str]:
 # ── App state ──────────────────────────────────────────────────────────────
 
 app = FastAPI(title="Vehicle Counting AI")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 # In-memory store: video_id -> metadata
 video_store: dict[str, dict] = {}
@@ -130,24 +124,50 @@ async def get_version():
     return {"version": get_latest_version()}
 
 
+# How much of an upload is collected before it is written to the disk.
+_UPLOAD_BLOCK = 4 * 1024 * 1024
+
+
 @app.post("/upload")
-def upload_video(file: UploadFile = File(...)):
+async def upload_video(request: Request, filename: str = "video.mp4"):
     """Accept a video file, save it to the temp dir and add it to the queue as
     a draft. Returns its metadata.
 
-    Not async: copying and probing a large file here would otherwise hold up
-    the live view of the video being processed at the same time.
+    The file is the whole body of the request. As a form it would be written
+    to the disk twice: once to take the form apart, and once to keep it.
     """
-    ext = Path(file.filename or "video.mp4").suffix.lower()
+    ext = Path(filename).suffix.lower()
     if ext not in cctv.EXTENSIONS:
         raise HTTPException(400, f"{ext or 'Such'} files are not supported. {cctv.EXPORT_HINT}")
 
     video_id = uuid.uuid4().hex[:12]
     dest = UPLOAD_DIR / f"{video_id}{ext}"
 
-    with open(dest, "wb") as f:
-        shutil.copyfileobj(file.file, f)
+    try:
+        await _save_body(request, dest)
+    except BaseException as exc:
+        dest.unlink(missing_ok=True)
+        if isinstance(exc, ClientDisconnect):
+            raise HTTPException(400, "The upload was cancelled")
+        raise
+    return await run_in_threadpool(_add_video, video_id, filename, dest)
 
+
+async def _save_body(request: Request, dest: Path):
+    # Written on another thread, so that a slow disk does not hold up the live
+    # view of the video being processed at the same time.
+    with open(dest, "wb") as f:
+        block = bytearray()
+        async for chunk in request.stream():
+            block += chunk
+            if len(block) >= _UPLOAD_BLOCK:
+                await run_in_threadpool(f.write, block)
+                block = bytearray()
+        await run_in_threadpool(f.write, block)
+
+
+def _add_video(video_id: str, filename: str, dest: Path) -> dict:
+    """Read an uploaded video and add it to the queue. Returns its metadata."""
     # Recordings from CCTV recorders become ordinary videos here, so nothing
     # after this has to deal with them.
     try:
@@ -193,7 +213,7 @@ def upload_video(file: UploadFile = File(...)):
 
     meta = {
         "video_id": video_id,
-        "filename": file.filename,
+        "filename": filename,
         "path": str(dest),
         "first_frame_path": str(first_frame_path),
         "preview_path": str(preview_path),
@@ -572,6 +592,7 @@ def remove_video(video_id: str):
     """Take a video off the queue. A finished video keeps its results."""
     snapshot = _queue_call(video_queue.remove, video_id)
     _delete_upload(video_id)
+    final_results.remove_leftovers(OUTPUT_DIR / video_id)
     return snapshot
 
 
@@ -635,46 +656,19 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 
 
-_NO_CACHE = {"Cache-Control": "no-cache"}
-_SCREENS = {"file-input", "queue-setup", "option1", "processing", "results"}
+class InterfaceFiles(StaticFiles):
+    """The files of one folder in interface/, and nothing outside of it."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        # no-cache: the browser must revalidate on every load, so an updated
+        # interface file is never silently replaced by a stale cached copy.
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
-def _serve_file(file_path: Path):
-    """Serve a file with the correct MIME type."""
-    media_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
-    # no-cache: the browser must revalidate on every load, so an updated
-    # interface file is never silently replaced by a stale cached copy.
-    return FileResponse(file_path, media_type=media_type, headers=_NO_CACHE)
-
-
-@app.get("/shared/{path:path}")
-async def serve_shared(path: str):
-    file_path = INTERFACE_DIR / "shared" / path
-    if file_path.exists() and file_path.is_file():
-        return _serve_file(file_path)
-    raise HTTPException(404, "Not found")
-
-
-@app.get("/{screen}/")
-async def serve_screen(screen: str):
-    """Serve index.html for each screen."""
-    if screen not in _SCREENS:
-        raise HTTPException(404, "Screen not found")
-    index = INTERFACE_DIR / screen / "index.html"
-    if not index.exists():
-        raise HTTPException(404, "Screen not found")
-    return FileResponse(index, headers=_NO_CACHE)
-
-
-@app.get("/{screen}/{path:path}")
-async def serve_screen_static(screen: str, path: str):
-    """Serve static assets (CSS, JS, images) for each screen."""
-    if screen not in _SCREENS:
-        raise HTTPException(404, "Not found")
-    file_path = INTERFACE_DIR / screen / path
-    if file_path.exists() and file_path.is_file():
-        return _serve_file(file_path)
-    raise HTTPException(404, "Not found")
+for _folder in ("shared", "file-input", "queue-setup", "option1", "processing", "results"):
+    app.mount(f"/{_folder}", InterfaceFiles(directory=INTERFACE_DIR / _folder, html=True))
 
 
 # ── Live view ──────────────────────────────────────────────────────────────
@@ -758,6 +752,11 @@ async def websocket_endpoint(websocket: WebSocket):
     A page only watches. Connecting starts nothing and leaving stops nothing:
     the queue is changed through the /api/queue endpoints.
     """
+    # Browsers let any website open this, so it has to be refused here.
+    origin = websocket.headers.get("origin")
+    if origin and urlsplit(origin).netloc != websocket.headers.get("host"):
+        await websocket.close(1008)
+        return
     await websocket.accept()
     viewer = Viewer(websocket)
     broadcaster.add(viewer)
@@ -1107,9 +1106,14 @@ def _convert_annotations(annotations: list, frame_width: int, frame_height: int)
 import atexit
 
 def _cleanup():
-    """Remove temp upload directory on exit."""
+    """Remove what is of no use once the app is closed: the uploaded videos, and
+    what stopped, failed and predicted runs keep to be carried on from. The run
+    that is still going is left alone, as it may be saving its results."""
     try:
         _upload_folder.remove()
+        for item in video_queue.snapshot()["items"]:
+            if item["status"] != PROCESSING:
+                final_results.remove_leftovers(OUTPUT_DIR / item["video_id"])
     except Exception:
         pass
 

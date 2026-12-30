@@ -16,7 +16,7 @@ class App {
     this.penTool = null;
     this.lineTool = null;
     this._cursorPos = null;
-    this._animFrame = null;
+    this._drawRequested = false;
     this._video = null;
     this._videoId = null;
   }
@@ -55,7 +55,7 @@ class App {
     this._bindStateListeners();
     this._updateUI();
     this._restoreRoads();
-    this._startRenderLoop();
+    this._requestDraw();
 
     // Drawing does not wait for this: it starts on the first frame.
     this._loadVideo().catch((err) => {
@@ -379,6 +379,14 @@ class App {
   _bindEvents() {
     const canvas = this.overlay.canvas;
 
+    // Everything that can change the picture. The drawing itself happens after
+    // the handlers below have run.
+    const draw = () => this._requestDraw();
+    for (const type of ['mousemove', 'mouseleave', 'contextrestored']) canvas.addEventListener(type, draw);
+    for (const type of ['click', 'keydown']) document.addEventListener(type, draw);
+    for (const type of ['loadeddata', 'play', 'pause', 'seeked']) this._video.addEventListener(type, draw);
+    this.state.on('stateChange', draw);
+
     canvas.addEventListener('mousemove', (e) => {
       const pos = this.overlay.screenToCanvas(e.clientX, e.clientY);
       this._cursorPos = pos;
@@ -612,16 +620,19 @@ class App {
     return icons[name] || '';
   }
 
-  _startRenderLoop() {
-    const loop = () => {
-      if (this.overlay) {
-        this.overlay.render(this.state, this._cursorPos);
-        this.penTool.render();
-        this.lineTool.render();
-      }
-      this._animFrame = requestAnimationFrame(loop);
-    };
-    loop();
+  /** Draw the picture once, on the next screen refresh. Only while the video
+   *  plays does it go on by itself: drawing keeps the graphics chip busy, and
+   *  a video may be being counted on it at the same time. */
+  _requestDraw() {
+    if (this._drawRequested) return;
+    this._drawRequested = true;
+    requestAnimationFrame(() => {
+      this._drawRequested = false;
+      this.overlay.render(this.state, this._cursorPos);
+      this.penTool.render();
+      this.lineTool.render();
+      if (!this._video.paused) this._requestDraw();
+    });
   }
 }
 

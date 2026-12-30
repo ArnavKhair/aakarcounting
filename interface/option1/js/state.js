@@ -66,10 +66,6 @@ export class AppState {
     return this._roads;
   }
 
-  get activeRoadIndex() {
-    return this._activeRoadIndex;
-  }
-
   get activeRoad() {
     return this._activeRoadIndex >= 0 ? this._roads[this._activeRoadIndex] : null;
   }
@@ -84,10 +80,6 @@ export class AppState {
 
   get hasClosedRoads() {
     return this._roads.some(r => r.isClosed);
-  }
-
-  get canDrawLine() {
-    return this._roads.some(r => r.isClosed && !r.line);
   }
 
   transition(newState) {
@@ -206,16 +198,6 @@ export class AppState {
     if (!road || !road.line) return false;
     road.line = null;
     this._emit('lineUpdated', { road, index: roadIndex });
-    return true;
-  }
-
-  removeRoad(roadIndex) {
-    if (roadIndex < 0 || roadIndex >= this._roads.length) return false;
-    this._roads.splice(roadIndex, 1);
-    if (this._activeRoadIndex >= this._roads.length) {
-      this._activeRoadIndex = this._roads.length - 1;
-    }
-    this._emit('roadRemoved', { index: roadIndex });
     return true;
   }
 

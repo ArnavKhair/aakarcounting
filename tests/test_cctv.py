@@ -1,4 +1,4 @@
-import io
+import asyncio
 import re
 import struct
 import subprocess
@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 import cv2
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException
+from starlette.requests import ClientDisconnect
 
 import server
 from core import cctv
@@ -214,12 +215,19 @@ class CctvTest(unittest.TestCase):
         listed = re.search(r"const EXTENSIONS = \[(.*?)\]", script, re.S).group(1)
         self.assertEqual(set(re.findall(r"'(\.\w+)'", listed)), cctv.EXTENSIONS)
 
-    def upload(self, name, data):
+    def upload(self, name, data, cancelled=False):
+        async def stream():
+            for at in range(0, len(data), 1000):
+                yield data[at:at + 1000]
+            if cancelled:
+                raise ClientDisconnect
+
         with mock.patch.object(server, "UPLOAD_DIR", self.dir), \
+                mock.patch.object(server, "_UPLOAD_BLOCK", 3500), \
                 mock.patch.object(server.video_queue, "add"), \
                 mock.patch.dict(server.video_store), \
-                mock.patch.object(server.threading, "Thread"):
-            return server.upload_video(UploadFile(io.BytesIO(data), filename=name))
+                mock.patch.object(server, "_make_preview"), mock.patch.object(server, "_test_speed"):
+            return asyncio.run(server.upload_video(mock.Mock(stream=stream), name))
 
     def test_upload(self):
         meta = self.upload("Gate A.DAV", dav(self.h264))
@@ -231,7 +239,17 @@ class CctvTest(unittest.TestCase):
         for name in ("a.dav", "a.g64x"):
             with self.assertRaises(HTTPException):
                 self.upload(name, b"nothing" * 100)
+        with self.assertRaisesRegex(HTTPException, "cancelled"):
+            self.upload("a.dav", dav(self.h264), cancelled=True)
         self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_the_file_is_kept_as_it_was_sent(self):
+        path = self.dir / "original.mp4"
+        encode(path, "-c:v", "libx264")
+        data = path.read_bytes()
+        path.unlink()
+        meta = self.upload("a.mp4", data)
+        self.assertEqual(Path(meta["path"]).read_bytes(), data)
 
 
 if __name__ == "__main__":

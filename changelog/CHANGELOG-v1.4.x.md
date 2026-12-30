@@ -10,6 +10,26 @@ A person counts a 15-minute video in 15 minutes. Until now the software needed 1
 
 ---
 
+## Unreleased
+
+### What's added
+
+- None
+
+### Fixed
+
+- Security: other people on the same network could read files on the computer that runs the software, by asking it for a specially written address. It now only hands out its own pages. We recommend updating.
+- Security: a website open in the same browser could read the queue, the results and the live view. Only the software's own pages can now.
+- Adding a video writes it to the disk once instead of twice. Large files are ready sooner, and no longer need double the free space for a moment.
+- The drawing screen no longer redraws the picture all the time, only when something changes. This leaves more of the graphics chip for a video that is being processed at the same time.
+- Videos that were stopped, failed or only predicted no longer leave large log files behind once you remove them from the queue or close the software. Your results stay as they are.
+
+### What's removed
+
+- Parts of the code, styles and two sample pictures that nothing used any more. Nothing changes in how the software looks or counts.
+
+---
+
 ## v1.4.10
 
 ### What's added

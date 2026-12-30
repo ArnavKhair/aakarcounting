@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -14,7 +15,8 @@ import cv2
 import numpy as np
 
 import server
-from core import uploads
+from core import final_results, uploads
+from core.video_queue import PROCESSING
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -61,6 +63,50 @@ class LeftoverUploadsTest(unittest.TestCase):
         own = uploads.UploadFolder(self.root)
         own.remove()
         self.assertFalse(own.path.exists())
+
+
+class LeftoverRunsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def run_folder(self, name, summary=None):
+        folder = self.root / name
+        folder.mkdir()
+        for file in ("checkpoint.json", "checkpoint.json.bak", "vehicle_counts_x.csv", "crossings_x.csv"):
+            (folder / file).write_text("x")
+        if summary is not None:
+            (folder / "summary.json").write_text(json.dumps(summary))
+        return folder
+
+    def files(self, folder):
+        return sorted(p.name for p in folder.iterdir()) if folder.exists() else None
+
+    def test_a_run_that_did_not_finish_leaves_nothing(self):
+        folder = self.run_folder("stopped")
+        final_results.remove_leftovers(folder)
+        self.assertIsNone(self.files(folder))
+        final_results.remove_leftovers(folder)   # there is nothing to do, and no error
+
+    def test_a_prediction_keeps_what_the_results_page_needs(self):
+        folder = self.run_folder("predicted", {"results_folder": "1/2/3", "prediction": {}})
+        final_results.remove_leftovers(folder)
+        self.assertEqual(self.files(folder), ["summary.json"])
+
+    def test_the_only_copy_of_a_log_stays(self):
+        for name, summary in (("old", {}), ("no report", {"report_error": "disk full"})):
+            folder = self.run_folder(name, summary)
+            final_results.remove_leftovers(folder)
+            self.assertEqual(len(self.files(folder)), 5)
+
+    def test_closing_the_app_leaves_the_run_that_is_still_going(self):
+        going, stopped = self.run_folder("going"), self.run_folder("stopped")
+        items = [{"video_id": "going", "status": PROCESSING}, {"video_id": "stopped", "status": "stopped"}]
+        with mock.patch.object(server, "OUTPUT_DIR", self.root), mock.patch.object(server, "_upload_folder"), \
+                mock.patch.object(server, "video_queue", mock.Mock(snapshot=lambda: {"items": items})):
+            server._cleanup()
+        self.assertEqual((len(self.files(going)), self.files(stopped)), (4, None))
 
 
 class DebugPicturesTest(unittest.TestCase):

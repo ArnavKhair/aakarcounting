@@ -113,8 +113,6 @@ _ALIASES = {
     "misc": OTHER,
 }
 
-_unmapped_seen = set()
-
 
 def _normalise(label: str) -> str:
     text = str(label).strip().lower()
@@ -131,28 +129,12 @@ def wheels(native_label: str) -> int:
 def to_canonical(native_label: str) -> str:
     """Map a model's native label onto the canonical taxonomy.
 
-    Unrecognised labels fall back to OTHER and are recorded once so they can
-    be surfaced after a run -- a checkpoint whose class names we have not seen
-    should show up as a warning, not silently vanish into OTHER.
+    Unrecognised labels fall back to OTHER.
     """
-    key = _normalise(native_label)
-    canonical = _ALIASES.get(key)
-    if canonical is None:
-        _unmapped_seen.add(str(native_label))
-        return OTHER
-    return canonical
+    return _ALIASES.get(_normalise(native_label), OTHER)
 
 
 def canonical_set(native_labels) -> list[str]:
     """Canonical classes reachable from a list of native labels, in taxonomy order."""
     mapped = {to_canonical(label) for label in native_labels}
     return [cls for cls in CANONICAL_CLASSES if cls in mapped]
-
-
-def unmapped_labels() -> list[str]:
-    """Native labels seen this session that had no alias entry."""
-    return sorted(_unmapped_seen)
-
-
-def reset_unmapped():
-    _unmapped_seen.clear()

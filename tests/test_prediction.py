@@ -16,7 +16,7 @@ from core import final_results as fr
 from core import prediction
 from core.base import BaseModel
 from core.video_queue import QueueItem, Run, VideoQueue
-from tests.test_final_results import CROSSINGS, make_summary
+from tests.test_final_results import make_summary
 
 
 class ScalingTest(unittest.TestCase):
