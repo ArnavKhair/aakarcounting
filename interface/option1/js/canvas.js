@@ -81,10 +81,6 @@ export class AnnotationOverlay {
     return { x: p.x * this.width, y: p.y * this.height };
   }
 
-  syncSize() {
-    this._syncSize();
-  }
-
   screenToCanvas(screenX, screenY) {
     const rect = this.canvas.getBoundingClientRect();
     const vw = this.width;

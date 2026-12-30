@@ -14,6 +14,7 @@ import numpy as np
 from core import config
 from core.base import BaseModel, Detection
 from core.paths import WEIGHTS_DIR, ensure_weights_dir
+from models._boxes import drop_double_boxes, drop_repeated_heavy
 from models._device import pick_device
 
 # The network was trained on pictures stretched to this size.
@@ -107,23 +108,6 @@ def load_weights(network, weights: dict):
                            f"missing {missing[:3]}, not used {unused[:3]}")
 
 
-def drop_double_boxes(boxes, scores, max_overlap: float) -> list:
-    """Indexes of the boxes to keep, surest first: one box per vehicle,
-    whatever its label."""
-    kept = []
-    order = np.argsort(-scores)
-    areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-    while len(order):
-        best, order = order[0], order[1:]
-        kept.append(int(best))
-        width = np.minimum(boxes[best, 2], boxes[order, 2]) - np.maximum(boxes[best, 0], boxes[order, 0])
-        height = np.minimum(boxes[best, 3], boxes[order, 3]) - np.maximum(boxes[best, 1], boxes[order, 1])
-        shared = np.clip(width, 0, None) * np.clip(height, 0, None)
-        overlap = shared / np.maximum(areas[best] + areas[order] - shared, 1e-9)
-        order = order[overlap <= max_overlap]
-    return kept
-
-
 class RTDetrModel(BaseModel):
     def __init__(self, repo_id: str, filename: str, model_name: str, local_name: str,
                  classes: list, conf: float = config.DEFAULT_CONFIDENCE,
@@ -205,8 +189,9 @@ class RTDetrModel(BaseModel):
         half = centres[:, 2:] / 2
         boxes = np.concatenate([centres[:, :2] - half, centres[:, :2] + half], axis=1)
         boxes = np.clip(boxes, 0, 1) * [width, height, width, height]
-        return [
+        found = [
             self.make_detection(tuple(int(v) for v in boxes[i]), float(best[i]),
                                 self._classes[labels[i]])
             for i in drop_double_boxes(boxes, best, self._max_overlap)
         ]
+        return drop_repeated_heavy(found) if self._max_overlap < 1 else found

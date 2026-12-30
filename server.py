@@ -12,7 +12,7 @@ import base64
 import json
 import os
 import re
-import shutil
+import statistics
 import sys
 import tempfile
 import threading
@@ -20,20 +20,21 @@ import time
 import uuid
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import cv2
 import uvicorn
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.requests import ClientDisconnect
 
-from core import final_results
+from core import cctv, final_results, prediction, uploads
 from core.estimate import ProcessingSpeed
 from core.media import create_preview, is_browser_playable, probe_video
-from core.processor import delete_checkpoint, load_checkpoint
-from core.video_queue import DONE, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
+from core.video_queue import DONE, PROCESSING, QueueError, QueueItem, Run, UnknownVideo, VideoQueue
 
 # ── Paths ──────────────────────────────────────────────────────────────────
 
@@ -44,7 +45,8 @@ FINAL_RESULTS_DIR = PROJECT_ROOT / "Final Results"
 CHANGELOG_DIR = PROJECT_ROOT / "changelog"
 
 # Temp directory for uploaded videos
-UPLOAD_DIR = Path(tempfile.mkdtemp(prefix="vcai_uploads_"))
+_upload_folder = uploads.UploadFolder()
+UPLOAD_DIR = _upload_folder.path
 
 _SEMVER_HEADING = re.compile(
     r"^\s{0,3}#{1,6}\s+.*?\bv?(\d+)\.(\d+)\.(\d+)\b",
@@ -69,13 +71,6 @@ def get_latest_version() -> Optional[str]:
 # ── App state ──────────────────────────────────────────────────────────────
 
 app = FastAPI(title="Vehicle Counting AI")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 # In-memory store: video_id -> metadata
 video_store: dict[str, dict] = {}
@@ -129,24 +124,58 @@ async def get_version():
     return {"version": get_latest_version()}
 
 
+# How much of an upload is collected before it is written to the disk.
+_UPLOAD_BLOCK = 4 * 1024 * 1024
+
+
 @app.post("/upload")
-def upload_video(file: UploadFile = File(...)):
+async def upload_video(request: Request, filename: str = "video.mp4"):
     """Accept a video file, save it to the temp dir and add it to the queue as
     a draft. Returns its metadata.
 
-    Not async: copying and probing a large file here would otherwise hold up
-    the live view of the video being processed at the same time.
+    The file is the whole body of the request. As a form it would be written
+    to the disk twice: once to take the form apart, and once to keep it.
     """
-    allowed = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
-    ext = Path(file.filename or "video.mp4").suffix.lower()
-    if ext not in allowed:
-        raise HTTPException(400, f"Unsupported format: {ext}")
+    ext = Path(filename).suffix.lower()
+    if ext not in cctv.EXTENSIONS:
+        raise HTTPException(400, f"{ext or 'Such'} files are not supported. {cctv.EXPORT_HINT}")
 
     video_id = uuid.uuid4().hex[:12]
     dest = UPLOAD_DIR / f"{video_id}{ext}"
 
+    try:
+        await _save_body(request, dest)
+    except BaseException as exc:
+        dest.unlink(missing_ok=True)
+        if isinstance(exc, ClientDisconnect):
+            raise HTTPException(400, "The upload was cancelled")
+        raise
+    return await run_in_threadpool(_add_video, video_id, filename, dest)
+
+
+async def _save_body(request: Request, dest: Path):
+    # Written on another thread, so that a slow disk does not hold up the live
+    # view of the video being processed at the same time.
     with open(dest, "wb") as f:
-        shutil.copyfileobj(file.file, f)
+        block = bytearray()
+        async for chunk in request.stream():
+            block += chunk
+            if len(block) >= _UPLOAD_BLOCK:
+                await run_in_threadpool(f.write, block)
+                block = bytearray()
+        await run_in_threadpool(f.write, block)
+
+
+def _add_video(video_id: str, filename: str, dest: Path) -> dict:
+    """Read an uploaded video and add it to the queue. Returns its metadata."""
+    # Recordings from CCTV recorders become ordinary videos here, so nothing
+    # after this has to deal with them.
+    try:
+        dest = cctv.make_ordinary(dest)
+    except cctv.UnreadableVideo as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(400, str(exc))
+    ext = dest.suffix
 
     # Extract metadata with OpenCV
     cap = cv2.VideoCapture(str(dest))
@@ -184,7 +213,7 @@ def upload_video(file: UploadFile = File(...)):
 
     meta = {
         "video_id": video_id,
-        "filename": file.filename,
+        "filename": filename,
         "path": str(dest),
         "first_frame_path": str(first_frame_path),
         "preview_path": str(preview_path),
@@ -211,8 +240,9 @@ def upload_video(file: UploadFile = File(...)):
         ).start()
 
     video_queue.add(video_id, meta)
-    if not processing_speed.known:
-        threading.Thread(target=_test_speed, args=(first_frame_path,), daemon=True).start()
+    # Making a preview slows everything down, so the speed is measured again after it.
+    if original_playable or not processing_speed.known:
+        threading.Thread(target=_test_speed, args=(video_id,), daemon=True).start()
     return meta
 
 
@@ -260,12 +290,14 @@ def _make_preview(video_id: str, src: Path, dest: Path, video_codec: str):
         except Exception as exc:
             meta["preview_failed"] = True
             print(f"[Preview] Could not prepare a preview for {video_id}: {exc}")
+            _test_speed(video_id)
             return
         if video_id not in video_store:
             dest.unlink(missing_ok=True)
             return
         meta["preview_ready"] = True
     print(f"[Preview] Ready for {video_id}")
+    _test_speed(video_id)
 
 
 def _delete_upload(video_id: str):
@@ -361,6 +393,22 @@ def _render_processing_view(meta: dict, annotations: list, time_s: float):
 
 DEBUG_DIR = PROJECT_ROOT / "debug"
 
+# The pictures are only of use soon after a problem. report.json is small and
+# stays, because tools/ reads the counting lines from it.
+DEBUG_PICTURES_KEPT = 10
+DEBUG_PICTURES = ("drawing.jpg", "drawing.png", "processing_view.jpg")
+DEBUG_PICTURE_MAX_WIDTH = 1600
+
+
+def _remove_old_debug_pictures():
+    folders = sorted((p for p in DEBUG_DIR.iterdir() if p.is_dir()), reverse=True)
+    for folder in folders[DEBUG_PICTURES_KEPT:]:
+        for name in DEBUG_PICTURES:
+            try:
+                (folder / name).unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"[Debug] Could not delete {folder.name}/{name}: {exc}")
+
 
 @app.post("/api/debug/snapshot/{video_id}")
 def debug_snapshot(video_id: str, payload: dict = Body(...)):
@@ -368,8 +416,8 @@ def debug_snapshot(video_id: str, payload: dict = Body(...)):
 
     Written when the user opens the preview, so a mismatch on someone's
     machine can be inspected from the files instead of described:
-      drawing.png          -- the drawing canvas exactly as the browser had it
-      processing_view.jpg  -- the server's render of the same moment
+      drawing.jpg          -- the drawing canvas as the browser had it, scaled down
+      processing_view.jpg  -- the server's render of the same moment, scaled down
       report.json          -- browser geometry, clicks, annotations, video info
     """
     import datetime
@@ -381,15 +429,20 @@ def debug_snapshot(video_id: str, payload: dict = Body(...)):
     out = DEBUG_DIR / f"{stamp}_{video_id}"
     os.makedirs(out, exist_ok=True)
 
-    canvas_url = payload.pop("canvas_png", None) or ""
-    if canvas_url.startswith("data:image/png;base64,"):
-        with open(out / "drawing.png", "wb") as f:
+    canvas_url = payload.pop("canvas_jpeg", None) or ""
+    if canvas_url.startswith("data:image/jpeg;base64,"):
+        with open(out / "drawing.jpg", "wb") as f:
             f.write(base64.b64decode(canvas_url.split(",", 1)[1]))
 
     annotations = payload.get("annotations") or []
     try:
         annotated, info = _render_processing_view(meta, annotations, payload.get("time") or 0.0)
-        cv2.imwrite(str(out / "processing_view.jpg"), annotated)
+        h, w = annotated.shape[:2]
+        if w > DEBUG_PICTURE_MAX_WIDTH:
+            size = (DEBUG_PICTURE_MAX_WIDTH, round(h * DEBUG_PICTURE_MAX_WIDTH / w))
+            annotated = cv2.resize(annotated, size, interpolation=cv2.INTER_AREA)
+        cv2.imwrite(str(out / "processing_view.jpg"), annotated,
+                    [cv2.IMWRITE_JPEG_QUALITY, 85])
     except Exception as exc:
         info = {"error": str(exc)}
 
@@ -412,6 +465,7 @@ def debug_snapshot(video_id: str, payload: dict = Body(...)):
     }
     with open(out / "report.json", "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, default=str)
+    _remove_old_debug_pictures()
     print(f"[Debug] Snapshot saved to {out}")
     return {"saved": str(out)}
 
@@ -474,6 +528,18 @@ def save_annotations(video_id: str, annotations: list[dict] = Body(...)):
     return _queue_call(video_queue.set_annotations, video_id, annotations)
 
 
+@app.put("/api/queue/accuracy")
+def set_accuracy(high_accuracy: bool = Body(..., embed=True)):
+    """The switch on the first page, for every video still being set up."""
+    return _queue_call(video_queue.set_high_accuracy, high_accuracy)
+
+
+@app.put("/api/queue/prediction")
+def set_prediction(on: bool = Body(..., embed=True, alias="prediction")):
+    """The other switch on the first page, for every video still being set up."""
+    return _queue_call(video_queue.set_prediction, on)
+
+
 @app.post("/api/queue/submit")
 def submit_queue():
     """Queue every newly set-up video and start processing."""
@@ -515,11 +581,18 @@ def retry_video(video_id: str):
     return _queue_call(video_queue.retry, video_id)
 
 
+@app.post("/api/queue/{video_id}/count-rest")
+def count_rest(video_id: str):
+    """Turn a prediction into a count, by counting what was left out."""
+    return _queue_call(video_queue.count_rest, video_id)
+
+
 @app.delete("/api/queue/{video_id}")
 def remove_video(video_id: str):
     """Take a video off the queue. A finished video keeps its results."""
     snapshot = _queue_call(video_queue.remove, video_id)
     _delete_upload(video_id)
+    final_results.remove_leftovers(OUTPUT_DIR / video_id)
     return snapshot
 
 
@@ -553,7 +626,7 @@ def _send_zip(videos: dict):
     folders, missing = [], []
     for video_id, name in videos.items():
         folder = _final_dir(video_id)
-        if folder is not None and (folder / final_results.REPORT_NAME).is_file():
+        if folder is not None and final_results.report_in(folder) is not None:
             folders.append(folder)
         else:
             missing.append(name)
@@ -561,13 +634,13 @@ def _send_zip(videos: dict):
         raise HTTPException(404, "There is no Excel report to download. "
                                  "Its folder may have been moved or renamed.")
     if len(videos) == 1:
-        zip_name = folders[0].name
+        zip_name = final_results.zip_name(FINAL_RESULTS_DIR, folders[0])
     else:
-        zip_name = final_results.safe_folder_name("Traffic Count Results", datetime.datetime.now())
+        zip_name = final_results.name_with_time("Traffic Count Results", datetime.datetime.now())
     handle, zip_path = tempfile.mkstemp(prefix="vcai_results_", suffix=".zip")
     os.close(handle)
     try:
-        final_results.write_zip(folders, zip_path, missing)
+        final_results.write_zip(FINAL_RESULTS_DIR, folders, zip_path, missing)
     except Exception as exc:
         os.unlink(zip_path)
         raise HTTPException(500, f"Could not create the ZIP file: {exc}")
@@ -583,46 +656,19 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 
 
-_NO_CACHE = {"Cache-Control": "no-cache"}
-_SCREENS = {"file-input", "queue-setup", "option1", "processing", "results"}
+class InterfaceFiles(StaticFiles):
+    """The files of one folder in interface/, and nothing outside of it."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        # no-cache: the browser must revalidate on every load, so an updated
+        # interface file is never silently replaced by a stale cached copy.
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
-def _serve_file(file_path: Path):
-    """Serve a file with the correct MIME type."""
-    media_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
-    # no-cache: the browser must revalidate on every load, so an updated
-    # interface file is never silently replaced by a stale cached copy.
-    return FileResponse(file_path, media_type=media_type, headers=_NO_CACHE)
-
-
-@app.get("/shared/{path:path}")
-async def serve_shared(path: str):
-    file_path = INTERFACE_DIR / "shared" / path
-    if file_path.exists() and file_path.is_file():
-        return _serve_file(file_path)
-    raise HTTPException(404, "Not found")
-
-
-@app.get("/{screen}/")
-async def serve_screen(screen: str):
-    """Serve index.html for each screen."""
-    if screen not in _SCREENS:
-        raise HTTPException(404, "Screen not found")
-    index = INTERFACE_DIR / screen / "index.html"
-    if not index.exists():
-        raise HTTPException(404, "Screen not found")
-    return FileResponse(index, headers=_NO_CACHE)
-
-
-@app.get("/{screen}/{path:path}")
-async def serve_screen_static(screen: str, path: str):
-    """Serve static assets (CSS, JS, images) for each screen."""
-    if screen not in _SCREENS:
-        raise HTTPException(404, "Not found")
-    file_path = INTERFACE_DIR / screen / path
-    if file_path.exists() and file_path.is_file():
-        return _serve_file(file_path)
-    raise HTTPException(404, "Not found")
+for _folder in ("shared", "file-input", "queue-setup", "option1", "processing", "results"):
+    app.mount(f"/{_folder}", InterfaceFiles(directory=INTERFACE_DIR / _folder, html=True))
 
 
 # ── Live view ──────────────────────────────────────────────────────────────
@@ -706,6 +752,11 @@ async def websocket_endpoint(websocket: WebSocket):
     A page only watches. Connecting starts nothing and leaving stops nothing:
     the queue is changed through the /api/queue endpoints.
     """
+    # Browsers let any website open this, so it has to be refused here.
+    origin = websocket.headers.get("origin")
+    if origin and urlsplit(origin).netloc != websocket.headers.get("host"):
+        await websocket.close(1008)
+        return
     await websocket.accept()
     viewer = Viewer(websocket)
     broadcaster.add(viewer)
@@ -725,46 +776,67 @@ async def websocket_endpoint(websocket: WebSocket):
 
 # ── Processing ─────────────────────────────────────────────────────────────
 
-_model = None
+_models = {}   # high accuracy or not -> its model
 _model_lock = threading.Lock()
 
 
-def _get_model():
+def _get_model(high_accuracy: bool = False):
     """The detection model, loaded once and kept for the videos that follow.
     Call with _model_lock held."""
-    global _model
-    if _model is None:
-        from models import create
-        model = create("yolov11s_uvh26")
+    if high_accuracy not in _models:
+        if high_accuracy:
+            from accurate.models import yolov11s_uvh26
+            model = yolov11s_uvh26.create()
+        else:
+            from models import create
+            model = create("yolov11s_uvh26")
         model.load()
-        processing_speed.use(model.name, model.device)
-        _model = model
-    return _model
+        if not high_accuracy:
+            processing_speed.use(model.name, model.device)
+        _models[high_accuracy] = model
+    return _models[high_accuracy]
 
 
 processing_speed = ProcessingSpeed()
 processing_speed.load(OUTPUT_DIR)
 
 
-def _test_speed(frame_path: Path):
-    """Get the first estimate after a start: load the model, which tells which
-    earlier runs to go by, and if there are none, time it on one frame. Takes
-    a few seconds; the first run waits for it, as both use the model."""
+# On an M2 Pro, estimates from this many were 4% off on average and 6% at worst, and
+# from 7 frames 6% and 13%.
+_FRAMES_TO_TIME = 30
+_SECONDS_TO_TIME = 2   # enough on a slow computer
+
+
+def _time_detector(model, frame_path, high_accuracy: bool, worked: float) -> Optional[float]:
+    """Measure how fast the computer is at this moment, in a second or two.
+
+    Call with _model_lock held, and never while a video is being processed: the
+    two would slow each other down."""
+    frame = cv2.imread(str(frame_path)) if frame_path else None
+    if frame is None:
+        return None
+    model.detect(frame)   # the first call also sets the model up
+    times = []
+    for _ in range(_FRAMES_TO_TIME):
+        started = time.perf_counter()
+        model.detect(frame)
+        times.append(time.perf_counter() - started)
+        if sum(times) > _SECONDS_TO_TIME:
+            break
+    h, w = frame.shape[:2]
+    return processing_speed.check(statistics.median(times), w, h, high_accuracy, worked)
+
+
+def _test_speed(video_id: str):
+    """Bring the estimates up to date with what the computer is up to now. The
+    first time it also loads the model, which takes a few seconds. A run that is
+    started meanwhile waits for it, as both use the model."""
+    meta = video_store.get(video_id)
     try:
         with _model_lock:
-            model = _get_model()
-            if processing_speed.known:
-                video_queue.changed()
-                return
-            frame = cv2.imread(str(frame_path))
-            model.detect(frame)   # the first call also sets the model up
-            times = []
-            for _ in range(3):
-                started = time.perf_counter()
-                model.detect(frame)
-                times.append(time.perf_counter() - started)
-            h, w = frame.shape[:2]
-            processing_speed.set_measured(sorted(times)[1], w, h)
+            if meta is None or video_queue.processing:
+                return  # removed, or timed as it goes
+            _time_detector(_get_model(), meta["first_frame_path"], False, video_queue.worked)
         video_queue.changed()
     except Exception as exc:
         # Only the estimate is lost. A model that will not load is reported
@@ -786,17 +858,22 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
 
     output_dir = OUTPUT_DIR / video_id
     os.makedirs(output_dir, exist_ok=True)
+    # The switch on the first page: v1.4.4's own code, or today's.
+    if item.high_accuracy:
+        from accurate.core import processor
+    else:
+        from core import processor
 
     # A stopped run carries on from its checkpoint. Anything else starts from
     # the beginning: the detections written after the last checkpoint of a run
     # that failed would otherwise be in the file twice.
     resume_frame = None
     if run.resume:
-        checkpoint = load_checkpoint(str(output_dir))
+        checkpoint = processor.load_checkpoint(str(output_dir))
         if checkpoint:
             resume_frame = checkpoint["frame_num"]
     if not resume_frame:
-        delete_checkpoint(str(output_dir))
+        processor.delete_checkpoint(str(output_dir))
         item.live_state.clear()
 
     # Convert annotations to processor format (normalized -> pixel coords)
@@ -812,7 +889,8 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
                 f"normalized={[a.get('normalized', False) for a in annotations]}, "
                 f"annotations={json.dumps(annotations)}, "
                 f"lines={counting_lines}, labels={road_labels}, "
-                f"resume_frame={resume_frame}")
+                f"resume_frame={resume_frame}, high_accuracy={item.high_accuracy}, "
+                f"share_to_count={item.share_to_count:.3f}")
     print(run_line)
     try:
         os.makedirs(DEBUG_DIR, exist_ok=True)
@@ -825,10 +903,23 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
         run.on_status(text)
         broadcaster.send("status", {"video_id": video_id, "text": text})
 
+    # For a prediction, the run ends itself after the first part, the way the
+    # stop button would. That leaves a checkpoint to count the rest from.
+    whole_video = 0
+
+    def frames_wanted(total_frames):
+        return prediction.frames_to_count(total_frames, meta.get("duration")) \
+            if item.share_to_count < 1 else total_frames
+
     def on_progress(frame_num, total_frames):
-        if frame_num % 10 != 0 and frame_num != total_frames:
+        nonlocal whole_video
+        whole_video = total_frames
+        wanted = frames_wanted(total_frames)
+        if 0 < wanted <= frame_num and wanted < total_frames:
+            run.stop_event.set()
+        if frame_num % 10 != 0 and frame_num != wanted:
             return
-        progress = run.on_progress(frame_num, total_frames)
+        progress = run.on_progress(frame_num, wanted)
         broadcaster.send("progress", {"video_id": video_id, **progress})
 
     def on_frame(annotated_frame, frame_num, total_frames):
@@ -838,19 +929,23 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
             broadcaster.send("frame", _encode_live_frame(video_id, annotated_frame))
 
     def on_checkpoint(frame_num, total_frames):
-        broadcaster.send("quicksaved", {"frame": frame_num, "total": total_frames})
+        broadcaster.send("quicksaved", {"frame": frame_num, "total": frames_wanted(total_frames)})
 
     try:
-        # Imported here so that starting the app does not pull in the model
-        # libraries.
-        from core.processor import run_single_model
-
         on_status("Loading model...")
         with _model_lock:
-            model = _get_model()
+            model = _get_model(item.high_accuracy)
+            try:
+                check = _time_detector(model, meta.get("first_frame_path"), item.high_accuracy,
+                                       run.pace.worked_before)
+            except Exception as exc:  # only the estimates are worse without it
+                print(f"[Estimate] The speed test failed: {exc}")
+                check = None
+        run.pace.expected_slowdown = processing_speed.slowdown(item.high_accuracy)
+        video_queue.changed()
         on_status("Processing...")
 
-        single_result = run_single_model(
+        single_result = processor.run_single_model(
             model, video_path, str(output_dir),
             progress_callback=on_progress,
             status_callback=on_status,
@@ -871,16 +966,31 @@ def _process_video(item: QueueItem, run: Run) -> Optional[dict]:
 
     # Ask the result, not the stop button: a stop that arrives as the last
     # frame is counted has a finished run in its hands, not a partial one.
+    share = 1.0
     if single_result["partial"]:
+        counted = single_result["total_frames"]
+        if item.share_to_count < 1 and 0 < frames_wanted(whole_video) <= counted:
+            share = counted / whole_video
+    if single_result["partial"] and share == 1.0:
         print(f"[Processing] {video_id} stopped by the user")
         return None
 
-    return _publish_results(item, model.name, single_result, road_labels, output_dir)
+    # What the estimates learn from it. The time leaves out pauses and sleep.
+    single_result["speed"] = {
+        "seconds": round(run.pace.seconds, 2), "frames": run.pace.frames,
+        "check": check, "worked_before": round(run.pace.worked_before, 1),
+        "slowdown": run.pace.slowdown,
+    }
+    return _publish_results(item, model.name, single_result, road_labels, output_dir, share)
 
 
 def _publish_results(item: QueueItem, model_name: str, single_result: dict,
-                     road_labels: list, output_dir: Path) -> dict:
-    """Save a finished run where the user will find it, and return its summary."""
+                     road_labels: list, output_dir: Path, share: float = 1.0) -> dict:
+    """Save a finished run where the user will find it, and return its summary.
+
+    share is how much of the video was counted. Below 1, the results are a
+    prediction for the whole video.
+    """
     import datetime
     video_path = item.meta["path"]
     finished_at = datetime.datetime.now()
@@ -903,19 +1013,23 @@ def _publish_results(item: QueueItem, model_name: str, single_result: dict,
         "duration_seconds": round(video_frames / video_fps, 2) if video_fps > 0 else 0,
         "counting_method": COUNTING_METHOD,
         "app_version": get_latest_version(),
+        "high_accuracy": item.high_accuracy,
         "models": {model_name: single_result},
     }
     cap.release()
 
+    if share < 1:
+        prediction.apply(result, share)
     # Aakar's categories and the message for WhatsApp travel with the
     # results, so the page, the report and the message agree.
     final_results.add_categories(result)
     result["share_text"] = final_results.build_share_text(result)
     processing_speed.add_run(result)
 
-    # Hand the run over: Final Results/<video> - <date time>/
+    # Hand the run over: Final Results/<day>/<time>/<video>/
     folder = final_results.publish(
-        output_dir, result, road_labels, FINAL_RESULTS_DIR, finished_at
+        output_dir, result, road_labels, FINAL_RESULTS_DIR,
+        datetime.datetime.fromtimestamp(item.submitted_at),
     )
     if folder is not None:
         print(f"[Processing] Final results saved to {folder}")
@@ -930,7 +1044,7 @@ def _publish_results(item: QueueItem, model_name: str, single_result: dict,
 video_queue = VideoQueue(
     _process_video,
     on_change=lambda snapshot: broadcaster.send("queue", snapshot),
-    estimate=processing_speed.seconds_for,
+    estimate=processing_speed.estimate,
 )
 
 
@@ -992,19 +1106,36 @@ def _convert_annotations(annotations: list, frame_width: int, frame_height: int)
 import atexit
 
 def _cleanup():
-    """Remove temp upload directory on exit."""
+    """Remove what is of no use once the app is closed: the uploaded videos, and
+    what stopped, failed and predicted runs keep to be carried on from. The run
+    that is still going is left alone, as it may be saving its results."""
     try:
-        shutil.rmtree(UPLOAD_DIR, ignore_errors=True)
+        _upload_folder.remove()
+        for item in video_queue.snapshot()["items"]:
+            if item["status"] != PROCESSING:
+                final_results.remove_leftovers(OUTPUT_DIR / item["video_id"])
     except Exception:
         pass
 
 atexit.register(_cleanup)
 
 
+def remove_old_uploads():
+    """Free the space of videos that earlier runs left behind. In the
+    background, because it can be many gigabytes. Called when the app starts
+    and not on import, so that a test or a tool never deletes anything."""
+    def work():
+        freed = uploads.remove_leftovers()
+        if freed:
+            print(f"[Cleanup] Removed {freed / 1e9:.1f} GB of old uploaded videos")
+    threading.Thread(target=work, daemon=True).start()
+
+
 # ── Entry point ────────────────────────────────────────────────────────────
 
 def start_server(port: int = 8080):
     """Start the FastAPI server (blocking)."""
+    remove_old_uploads()
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
 
 

@@ -109,6 +109,71 @@ class VideoQueueTest(unittest.TestCase):
         with self.assertRaises(vq.QueueError):
             self.queue.submit()
 
+    def test_videos_started_together_share_a_time_and_keep_it(self):
+        self.add("a", "b")
+        self.assertIsNone(self.queue._find("a").submitted_at)
+        self.queue.submit()
+        self.add("c")
+        self.queue.submit()
+        times = [self.queue._find(v).submitted_at for v in "abc"]
+        self.assertEqual(times[0], times[1])
+        self.assertGreater(times[2], times[0])
+        self.wait(lambda: self.status("a") == vq.PROCESSING)
+        self.queue.stop_video("a")
+        self.wait(lambda: self.status("a") == vq.STOPPED)
+        self.queue.retry("a")
+        self.assertEqual(self.queue._find("a").submitted_at, times[0])
+
+    def test_higher_accuracy_is_for_the_videos_being_set_up(self):
+        def accurate():
+            return {i["video_id"]: i["high_accuracy"] for i in self.queue.snapshot()["items"]}
+
+        self.assertFalse(self.queue.snapshot()["high_accuracy"])
+        self.add("a")
+        self.queue.set_high_accuracy(True)
+        self.add("b")                        # added later, it follows the switch
+        self.queue.submit()
+        self.queue.set_high_accuracy(False)  # too late for those two
+        self.add("c")
+        self.assertEqual(accurate(), {"a": True, "b": True, "c": False})
+        self.assertFalse(self.queue.snapshot()["high_accuracy"])
+
+    def test_a_prediction_can_be_counted_to_the_end(self):
+        self.queue._estimate = lambda *_: dict.fromkeys(("seconds", "low", "high"), 300)
+        self.queue.set_prediction(True)
+        self.queue.add("a", {"filename": "a.mp4", "duration": 900})
+        self.queue.add("short", {"filename": "short.mp4", "duration": 120})
+        items = self.queue.snapshot()["items"]
+        self.assertEqual([i["prediction"] for i in items], [True, False])
+        self.assertEqual([i["estimate_seconds"] for i in items], [100, 300])
+        self.queue.remove("short")
+        self.queue.set_annotations("a", [ROAD])
+
+        results = [{"models": {}, "prediction": {"share": 0.33}, "results_folder": "p"}, {"models": {}}]
+        runs = []
+
+        def process(item, run):
+            runs.append((run.resume, item.share_to_count))
+            run.on_progress(10, 10)
+            return results.pop(0)
+
+        self.queue._process = process
+        self.queue.submit()
+        self.wait(lambda: self.status("a") == vq.DONE)
+        self.assertTrue(self.queue.snapshot()["items"][0]["predicted"])
+        self.queue.stop_all()   # hold it, to look at it while it waits
+        self.queue._worker = threading.current_thread()
+        self.queue.count_rest("a")
+        item = self.queue.snapshot()["items"][0]
+        self.assertEqual((item["status"], item["predicted"], item["has_report"]), (vq.WAITING, False, False))
+        self.assertEqual(item["progress"]["percent"], 33.3)
+        self.queue._worker = None
+        self.queue.start()
+        self.wait(lambda: self.status("a") == vq.DONE)
+        self.assertEqual(runs, [(False, 1 / 3), (True, 1.0)])
+        with self.assertRaises(vq.QueueError):   # it is a full count now
+            self.queue.count_rest("a")
+
     # ── Processing ──
 
     def test_videos_run_one_at_a_time_in_order(self):
@@ -259,11 +324,39 @@ class RunProgressTest(unittest.TestCase):
         item = vq.QueueItem("a", {})
         run = vq.Run(vq.VideoQueue(None), item, resume=True)
         self.assertIsNone(run.on_progress(9000, 10000)["eta_seconds"])
-        run._started_at -= 10
+        run.pace._idle -= 10
         progress = run.on_progress(9100, 10000)
         self.assertAlmostEqual(progress["fps"], 10, delta=0.2)
         self.assertAlmostEqual(progress["eta_seconds"], 90, delta=2)
         self.assertEqual(progress["percent"], 91)
+
+
+class EstimatesTest(unittest.TestCase):
+    def test_each_video_comes_after_the_work_in_front_of_it(self):
+        asked = []
+
+        def estimate(meta, high_accuracy, ahead):
+            asked.append((meta["n"], ahead))
+            return {"seconds": 100, "low": 90, "high": 120} if meta["n"] != "c" else None
+
+        queue = vq.VideoQueue(None, estimate=estimate)
+        for n in "abcd":
+            queue.add(n, {"n": n})
+        queue._items[2].status = vq.PROCESSING      # no estimate, but timed as it goes
+        queue._items[2].progress = {"percent": 50, "eta_seconds": 30}
+        queue._items[1].status = vq.WAITING
+        asked.clear()
+        items = queue.snapshot()["items"]
+        self.assertEqual(asked, [("c", 0), ("b", 0), ("a", 100), ("d", 200)])
+        self.assertEqual(items[0]["estimate_range"], [90, 120])
+        self.assertEqual((items[2]["estimate_seconds"], items[2]["estimate_range"]), (None, None))
+
+    def test_a_computer_cools_down_after_a_break(self):
+        queue = vq.VideoQueue(None)
+        queue._worked, queue._worked_until = 900, time.time() - 10
+        self.assertEqual(queue.worked, 900)
+        queue._worked_until -= 600
+        self.assertEqual(queue.worked, 0)
 
 
 if __name__ == "__main__":

@@ -49,7 +49,8 @@ class BaseModel(ABC):
 
     @property
     def device(self) -> str:
-        """What the model runs on once loaded: "cpu", "cuda" or "mps"."""
+        """What the model runs on once loaded: "cpu", "cuda", "mps",
+        "openvino-cpu" or "openvino-gpu"."""
         return "cpu"
 
     @abstractmethod
@@ -59,6 +60,11 @@ class BaseModel(ABC):
     @abstractmethod
     def detect(self, frame) -> list[Detection]:
         """Detect vehicles in a single BGR frame."""
+
+    def start_helper(self):
+        """A second detector to share the frames with (models/_helper.py), or
+        None if that does not help or there is no room for one."""
+        return None
 
     def make_detection(self, bbox, confidence: float, native_class: str) -> Detection:
         """Build a Detection, applying the canonical mapping."""

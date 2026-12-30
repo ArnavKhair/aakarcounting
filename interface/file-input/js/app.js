@@ -3,7 +3,12 @@ import {
 } from '/shared/js/queue-api.js';
 import { watchForChime } from '/shared/js/chime.js';
 
-const EXTENSIONS = ['.mp4', '.avi', '.mov', '.mkv', '.webm'];
+// The same list as EXTENSIONS in core/cctv.py.
+const EXTENSIONS = [
+  '.mp4', '.avi', '.mov', '.mkv', '.webm', '.m4v', '.3gp', '.asf', '.wmv', '.flv', '.vob', '.dat',
+  '.mjpg', '.mjpeg', '.dav', '.h264', '.264', '.avc', '.h265', '.265', '.hevc', '.ts', '.mts', '.m2ts',
+  '.ps', '.mpg', '.mpeg', '.ifv', '.lvf',
+];
 const LARGE_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 
 const fileInput = document.getElementById('file-input');
@@ -13,9 +18,13 @@ const uploadQueue = document.getElementById('upload-queue');
 const heading = document.getElementById('upload-queue-heading');
 const list = document.getElementById('upload-list');
 const btnContinue = document.getElementById('btn-continue');
+const highAccuracy = document.getElementById('high-accuracy');
+const prediction = document.getElementById('prediction');
 const queueLink = document.getElementById('queue-link');
 const queueLinkText = document.getElementById('queue-link-text');
 const errorBanner = document.getElementById('error-banner');
+
+fileInput.accept = ['video/*', ...EXTENSIONS].join(',');
 
 // Videos already on the server, waiting to be set up.
 let drafts = [];
@@ -49,6 +58,10 @@ function formatSize(bytes) {
 function showQueue(queue) {
   drafts = withStatus(queue, 'draft');
   const waiting = withStatus(queue, 'waiting').length;
+  highAccuracy.checked = queue.high_accuracy;
+  highAccuracy.disabled = false;
+  prediction.checked = queue.prediction;
+  prediction.disabled = false;
   queueLink.hidden = !isActive(queue);
   queueLinkText.textContent = queue.halted
     ? `The queue is stopped, with ${plural(waiting, 'video')} waiting.`
@@ -66,7 +79,7 @@ function draftRow(item) {
         className: 'upload-row__detail',
         text: [
           item.duration && `${formatLength(item.duration)} long`,
-          item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds)} to process`,
+          item.estimate_seconds !== null && `${formatEstimate(item.estimate_seconds, item.estimate_range)} to process`,
         ].filter(Boolean).join(' · '),
       }),
     ]),
@@ -134,7 +147,8 @@ function addFiles(files) {
     else rejected.push(file.name);
   }
   if (rejected.length) {
-    showError(`Not a supported video format: ${rejected.join(', ')}`);
+    showError(`Not a supported video format: ${rejected.join(', ')}. If it comes from a CCTV recorder, `
+      + "open it in the recorder's own player and export it as MP4 or AVI.");
   }
   render();
   uploadNext();
@@ -183,10 +197,9 @@ function send(upload) {
     xhr.onerror = () => reject(new Error('Upload failed: could not reach the server'));
     xhr.onabort = () => reject(new Error('Cancelled'));
 
-    const form = new FormData();
-    form.append('file', upload.file);
-    xhr.open('POST', '/upload');
-    xhr.send(form);
+    // The file on its own, not in a form: the server then writes it only once.
+    xhr.open('POST', `/upload?filename=${encodeURIComponent(upload.file.name)}`);
+    xhr.send(upload.file);
   });
 }
 
@@ -223,6 +236,18 @@ document.addEventListener('drop', (e) => {
   addFiles([...e.dataTransfer.files]);
 });
 
+for (const [box, save] of [[highAccuracy, queueApi.setHighAccuracy], [prediction, queueApi.setPrediction]]) {
+  box.addEventListener('change', () => {
+    const on = box.checked;
+    box.disabled = true;   // until the server has it
+    save(on).then(showQueue, (err) => {
+      box.checked = !on;
+      box.disabled = false;
+      showError(err.message);
+    });
+  });
+}
+
 btnContinue.addEventListener('click', () => {
   window.location.href = '../queue-setup/';
 });
@@ -232,6 +257,9 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 loadVersion();
-queueApi.get().then(showQueue, err => showError(err.message));
+// Also when the page comes back from the browser's back button.
+window.addEventListener('pageshow', () => {
+  queueApi.get().then(showQueue, err => showError(err.message));
+});
 
 watchForChime();

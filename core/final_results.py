@@ -4,12 +4,20 @@ A run works in outputs/<video_id>/ so that checkpoints and resume keep a
 stable address. When it completes, publish() turns that working folder into
 
     Final Results/
-      <video name> - <date time>/
-        Traffic Count Report.xlsx
-        detections.csv
+      <day>/
+        <time>/
+          <video name>/
+            Traffic Count Report.xlsx
+            detections.csv
 
-which write_zip() packs for download. The run summary stays behind in
-outputs/<video_id>/summary.json, where the results page reads it.
+A prediction (core/prediction.py) gets a folder and a report of its own name,
+"<video name> - Prediction" and "Traffic Count Prediction.xlsx", so that nobody
+takes it for a count.
+
+The day and time are those at which the user started it, so that videos
+started together are found together. write_zip() packs them for download in the same
+layout. The run summary stays behind in outputs/<video_id>/summary.json, where
+the results page reads it.
 build_share_text() writes the overview that the results page copies to
 the clipboard for WhatsApp.
 
@@ -25,9 +33,10 @@ import shutil
 import zipfile
 from pathlib import Path
 
-from core import aakar_categories
+from core import aakar_categories, prediction
 
 REPORT_NAME = "Traffic Count Report.xlsx"
+PREDICTION_NAME = "Traffic Count Prediction.xlsx"
 RAW_DIR = "raw data"  # only in folders written by v1.3.0
 DETECTIONS_NAME = "detections.csv"
 NOT_INCLUDED_NAME = "Not included.txt"
@@ -40,10 +49,20 @@ _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 # ── Names and small formats ────────────────────────────────────────────────
 
-def safe_folder_name(video_name, finished_at: datetime.datetime) -> str:
-    """"<video name> - 2026-11-11 14.30", safe to use as a Windows folder."""
+def safe_name(video_name) -> str:
+    """The name of a video, safe to use as a Windows folder."""
     name = _FORBIDDEN.sub("", str(video_name or "")).strip(" .")[:_MAX_NAME].strip(" .")
-    return f"{name or 'Video'} - {finished_at:%Y-%m-%d %H.%M}"
+    return name or "Video"
+
+
+def name_with_time(name, moment: datetime.datetime) -> str:
+    """"<name> - 25-12-2026 14.30", safe to use as a Windows file."""
+    return f"{safe_name(name)} - {moment:%d-%m-%Y %H.%M}"
+
+
+def time_dir(final_root, moment: datetime.datetime) -> Path:
+    """Final Results/25-12-2026/14.30. Names cannot have a / or, on Windows, a : in them."""
+    return Path(final_root) / f"{moment:%d-%m-%Y}" / f"{moment:%H.%M}"
 
 
 def unique_dir(parent, name: str) -> Path:
@@ -103,6 +122,9 @@ def add_categories(summary: dict) -> dict:
             data.get("vehicle_counts"))
         for road in (data.get("road_counts") or {}).values():
             road["by_category"] = aakar_categories.count_by_category(road.get("by_type"))
+    counted = (summary.get("prediction") or {}).get("counted") or {}
+    for road in (counted.get("road_counts") or {}).values():
+        road["by_category"] = aakar_categories.count_by_category(road.get("by_type"))
     summary["category_headings"] = {
         c: aakar_categories.heading(c) for c in aakar_categories.CATEGORIES
     }
@@ -123,10 +145,21 @@ def _plain(text) -> str:
     return " ".join(text.replace("_", " ").split())
 
 
-def _category_lines(counts: dict) -> list:
+def _category_lines(counts: dict, predicted: bool = False) -> list:
     listed = [(c, n) for c, n in counts.items() if n]
     listed.sort(key=lambda item: -item[1])  # stable: ties stay in Aakar's order
-    return [f"- {category}: {count}" for category, count in listed]
+    if not predicted:
+        return [f"- {category}: {count}" for category, count in listed]
+    return [f"- {category}: {'about ' if count >= prediction.A_FEW else ''}{prediction.show(count)}"
+            for category, count in listed]
+
+
+def prediction_text(summary: dict) -> str:
+    """What a prediction is based on, for everything that shows one."""
+    counted = format_video_length(summary["prediction"]["counted_seconds"])
+    whole = format_video_length(summary.get("duration_seconds"))
+    return (f"Prediction, not a full count. Only the first {counted} of this {whole} video "
+            "was counted, and the numbers for the whole video are estimated from that.")
 
 
 def build_share_text(summary: dict) -> str:
@@ -140,17 +173,24 @@ def build_share_text(summary: dict) -> str:
         f"{format_video_length(summary.get('duration_seconds'))} video",
     ) if part)
 
+    predicted = "prediction" in summary
+    name = _plain(summary.get("video_name")) or "Video"
+    vehicles = "vehicle" if total == 1 else "vehicles"
     blocks = [
-        f"*Traffic Count - {_plain(summary.get('video_name')) or 'Video'}*\n_{subtitle}_",
-        f"*Total: {total} {'vehicle' if total == 1 else 'vehicles'}*",
+        f"*Traffic Count Prediction - {name}*\n_{subtitle}_",
+        f"_{prediction_text(summary)}_",
+        f"*Predicted total: about {total} {vehicles}*",
+    ] if predicted else [
+        f"*Traffic Count - {name}*\n_{subtitle}_",
+        f"*Total: {total} {vehicles}*",
     ]
     for label, road in roads.items():
-        lines = [f"*{_plain(label)} - {road.get('total') or 0}*"]
-        lines += _category_lines(_road_categories(road))
+        lines = [f"*{_plain(label)} - {'about ' if predicted else ''}{road.get('total') or 0}*"]
+        lines += _category_lines(_road_categories(road), predicted)
         blocks.append("\n".join(lines))
     if not roads:
         lines = _category_lines(
-            aakar_categories.count_by_category(data.get("vehicle_counts")))
+            aakar_categories.count_by_category(data.get("vehicle_counts")), predicted)
         if lines:
             blocks.append("\n".join(lines))
 
@@ -162,10 +202,16 @@ def build_share_text(summary: dict) -> str:
     return "\n\n".join(blocks)
 
 
+def accuracy_name(summary: dict) -> str:
+    """How the switch on the first page was set."""
+    return "Higher accuracy" if summary["high_accuracy"] else "Higher speed"
+
+
 # ── The Excel report ───────────────────────────────────────────────────────
 
 def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
-    """Write Traffic Count Report.xlsx: By Road, Crossings."""
+    """Write the workbook: By Road, Crossings. For a prediction: Predicted by
+    road, Counted so far, and the crossings in the part that was counted."""
     # Imported here so a machine that has not installed openpyxl yet can
     # still finish a run and keep its raw results.
     from openpyxl import Workbook
@@ -206,35 +252,59 @@ def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
 
     book = Workbook()
 
+    def by_road(sheet, roads, row=1, show=lambda count: count):
+        """Every category against every road. Returns the row below the table."""
+        labels = list(roads)
+        header(sheet, row, ["Vehicle category"] + labels + ["Total"])
+        sheet.freeze_panes = f"B{row + 1}"
+        per_road = [_road_categories(roads[label]) for label in labels]
+        for category in aakar_categories.CATEGORIES:
+            row += 1
+            counts = [road[category] for road in per_road]
+            if category in aakar_categories.COUNTED_IN:
+                values = [DASH] * (len(labels) + 1)
+            else:
+                values = [show(count) for count in counts + [sum(counts)]]
+            body(sheet, row, [aakar_categories.heading(category)] + values)
+        row += 1
+        road_totals = [roads[label].get("total") or 0 for label in labels]
+        body(sheet, row, ["Total"] + road_totals + [sum(road_totals)], total=True)
+        widths(sheet, [46] + [max(12, len(str(label)) + 2) for label in labels] + [12])
+        return row + 2
+
     # By Road
     sheet = book.active
-    sheet.title = "By Road"
-    labels = list(roads)
-    header(sheet, 1, ["Vehicle category"] + labels + ["Total"])
-    per_road = [_road_categories(roads[label]) for label in labels]
-    row = 2
-    for category in aakar_categories.CATEGORIES:
-        counts = [road[category] for road in per_road]
-        if category in aakar_categories.COUNTED_IN:
-            values = [DASH] * (len(labels) + 1)
-        else:
-            values = counts + [sum(counts)]
-        body(sheet, row, [aakar_categories.heading(category)] + values)
+    predicted = summary.get("prediction")
+    if predicted:
+        sheet.title = "Predicted by road"
+        sheet["A1"], sheet["A1"].font = "PREDICTION, NOT A FULL COUNT", Font(bold=True, color="C00000", size=14)
+        sheet["A2"], sheet["A2"].font = prediction_text(summary), bold
+        sheet["A3"], sheet["A3"].font = predicted["accuracy_note"], muted
+        row = by_road(sheet, roads, row=5, show=prediction.show)
+        sheet.cell(row=row, column=1,
+                   value=f"a few = fewer than {prediction.A_FEW}, too few to predict a number. "
+                         "They are included in the totals. none seen = none so far; "
+                         "there may be some later in the video.").font = muted
         row += 1
-    road_totals = [roads[label].get("total") or 0 for label in labels]
-    body(sheet, row, ["Total"] + road_totals + [sum(road_totals)], total=True)
-    row += 2
+    else:
+        sheet.title = "By Road"
+        row = by_road(sheet, roads)
     sheet.cell(row=row, column=1,
                value=f"{DASH} = not yet separated by the software. "
                      "These vehicles are counted in another row:").font = muted
     for line in aakar_categories.legend():
         row += 1
         sheet.cell(row=row, column=1, value=line).font = muted
-    sheet.freeze_panes = "B2"
-    widths(sheet, [46] + [max(12, len(str(label)) + 2) for label in labels] + [12])
+    if "high_accuracy" in summary:
+        sheet.cell(row=row + 2, column=1,
+                   value=f"Counted with: {accuracy_name(summary)}").font = muted
+
+    if predicted:
+        sheet = book.create_sheet("Counted so far")
+        by_road(sheet, predicted["counted"]["road_counts"])
 
     # Crossings
-    sheet = book.create_sheet("Crossings")
+    sheet = book.create_sheet("Crossings counted so far" if predicted else "Crossings")
     columns = ["#", "Time in video", "Road", "Vehicle category",
                "Model classification", "Confidence"]
     header(sheet, 1, columns)
@@ -264,6 +334,12 @@ def write_report(path, summary: dict, crossings_rows: list, road_labels: list):
 
 # ── Publishing a finished run ──────────────────────────────────────────────
 
+def report_in(folder):
+    """The report in a Final Results folder, a count or a prediction, or None."""
+    return next((Path(folder) / name for name in (REPORT_NAME, PREDICTION_NAME)
+                 if (Path(folder) / name).is_file()), None)
+
+
 def _first(folder: Path, pattern: str):
     return next(iter(sorted(folder.glob(pattern))), None)
 
@@ -276,18 +352,20 @@ def _read_csv(path) -> list:
 
 
 def publish(work_dir, summary: dict, road_labels: list, final_root,
-            finished_at: datetime.datetime = None):
+            started_at: datetime.datetime = None):
     """Turn a finished run's working folder into its Final Results folder.
 
-    Returns the folder, or None if the report could not be written. In that
+    started_at is when the user started it. Returns the folder, or None if the report could not be written. In that
     case the reason is left in summary["report_error"] and the run's CSV files
     stay in the working folder, so nothing that was counted is lost.
 
     The summary is written to the working folder either way.
     """
     work_dir = Path(work_dir)
-    finished_at = finished_at or datetime.datetime.now()
-    folder = unique_dir(final_root, safe_folder_name(summary.get("video_name"), finished_at))
+    parent = time_dir(final_root, started_at or datetime.datetime.now())
+    predicted = "prediction" in summary
+    name = safe_name(summary.get("video_name"))
+    folder = unique_dir(parent, f"{name} - Prediction" if predicted else name)
     crossings = _first(work_dir, "crossings_*.csv")
     detections = _first(work_dir, "vehicle_counts_*.csv")
 
@@ -298,14 +376,16 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
 
     os.makedirs(folder)
     try:
-        write_report(folder / REPORT_NAME, summary, _read_csv(crossings), road_labels)
+        write_report(folder / (PREDICTION_NAME if predicted else REPORT_NAME), summary, _read_csv(crossings), road_labels)
     except Exception as exc:  # the run's numbers matter more than the workbook
         summary["report_error"] = f"{type(exc).__name__}: {exc}"
         shutil.rmtree(folder, ignore_errors=True)
+        remove_if_empty(parent, parent.parent)
         folder = None
     else:
-        summary["results_folder"] = folder.name
-        if detections is not None:
+        summary["results_folder"] = folder.relative_to(final_root).as_posix()
+        # After a prediction they stay behind: counting the rest adds to them.
+        if detections is not None and not predicted:
             shutil.move(str(detections), str(folder / DETECTIONS_NAME))
 
     with open(work_dir / SUMMARY_NAME, "w", encoding="utf-8") as f:
@@ -317,22 +397,59 @@ def publish(work_dir, summary: dict, road_labels: list, final_root,
     return folder
 
 
-def write_zip(folders: list, target, missing: list = ()):
+def remove_leftovers(work_dir):
+    """Delete what a run that will not be carried on left in its working folder:
+    its checkpoint and its logs. A video that was stopped, failed or was only
+    predicted has them, and the logs of a long one are large.
+
+    The logs of a finished run without a Final Results folder are its only
+    ones, so they stay.
+    """
+    work_dir = Path(work_dir)
+    summary = work_dir / SUMMARY_NAME
+    try:
+        if summary.exists() and not json.loads(summary.read_text(encoding="utf-8")).get("results_folder"):
+            return
+        for pattern in ("checkpoint.json*", "vehicle_counts_*.csv", "crossings_*.csv"):
+            for path in work_dir.glob(pattern):
+                path.unlink()
+    except (OSError, ValueError, AttributeError) as exc:
+        print(f"[Cleanup] Could not clean up {work_dir.name}: {exc}")
+    remove_if_empty(work_dir)
+
+
+def remove_if_empty(*folders):
+    for folder in folders:
+        try:
+            os.rmdir(folder)
+        except OSError:  # something is in it
+            return
+
+
+def zip_name(final_root, folder) -> str:
+    """What to call the ZIP of a single video: "<video name> - <day> <time>"."""
+    *when, name = Path(folder).relative_to(final_root).parts
+    return f"{name} - {' '.join(when)}" if when else name
+
+
+def write_zip(final_root, folders: list, target, missing: list = ()):
     """Pack the results of one or more videos into one ZIP file.
 
-    Every video gets its own folder, named like its Final Results folder, with
+    Every video has the same place in it as in Final Results, with
     its report and its per-frame detections. missing names finished videos
     that have no report to pack: they are listed in a text file, so a video is
     never left out without a word.
     """
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         for folder in map(Path, folders):
+            name = folder.relative_to(final_root).as_posix()
             detections = folder / DETECTIONS_NAME
             if not detections.is_file():
                 detections = folder / RAW_DIR / DETECTIONS_NAME
-            archive.write(folder / REPORT_NAME, f"{folder.name}/{REPORT_NAME}")
+            report = report_in(folder)
+            archive.write(report, f"{name}/{report.name}")
             if detections.is_file():
-                archive.write(detections, f"{folder.name}/{DETECTIONS_NAME}")
+                archive.write(detections, f"{name}/{DETECTIONS_NAME}")
         if missing:
             archive.writestr(NOT_INCLUDED_NAME, "\r\n".join([
                 "These videos were processed, but their Excel report is missing.",
@@ -347,7 +464,7 @@ def find_folder(final_root, video_id: str):
     final_root = Path(final_root)
     if not final_root.is_dir():
         return None
-    candidates = sorted(final_root.glob(f"*/{RAW_DIR}/{SUMMARY_NAME}"),
+    candidates = sorted(final_root.rglob(f"{RAW_DIR}/{SUMMARY_NAME}"),
                         key=lambda p: p.stat().st_mtime, reverse=True)
     for path in candidates:
         try:

@@ -13,15 +13,18 @@ _VIDEO_CODEC_RE = re.compile(r"Stream #\S+.*?: Video:\s*([^\s,(]+)")
 _AUDIO_CODEC_RE = re.compile(r"Stream #\S+.*?: Audio:\s*([^\s,(]+)")
 
 
-def _ffmpeg() -> str:
+def ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def probe_video(path: Path) -> tuple[str, Optional[str], Optional[str]]:
+def probe_video(path: Path, read_as: Optional[str] = None) -> tuple[str, Optional[str], Optional[str]]:
+    """(format, video codec, audio codec). read_as: the format to assume."""
     result = subprocess.run(
-        [_ffmpeg(), "-hide_banner", "-i", str(path)],
+        [ffmpeg_exe(), "-hide_banner", *(["-f", read_as] if read_as else []), "-i", str(path)],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     text = result.stderr
 
@@ -57,7 +60,7 @@ def create_preview(src: Path, dest: Path, video_codec: Optional[str]) -> Path:
     for a preview nobody watches closely.
     """
     cmd = [
-        _ffmpeg(),
+        ffmpeg_exe(),
         "-hide_banner",
         "-loglevel", "error",
         "-i", str(src),

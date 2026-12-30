@@ -119,6 +119,9 @@ if (!videoId) {
     document.getElementById('btn-queue').hidden = !others;
     document.getElementById('download-label').textContent =
       (inQueue() && downloadLabel(queue)) || 'Download results (ZIP)';
+    // Only while the queue still has the video itself.
+    const item = queue.items.find(i => i.video_id === videoId);
+    document.getElementById('btn-count-rest').hidden = !(item && item.status === 'done' && item.predicted);
   }).catch(err => console.warn('Failed to load the queue:', err));
   const inQueue = () => queue && queue.items.some(i => i.video_id === videoId);
   loadQueue();
@@ -134,6 +137,13 @@ if (!videoId) {
     } else {
       showError('Could not copy. Your browser blocked access to the clipboard.');
     }
+  });
+
+  document.getElementById('btn-count-rest').addEventListener('click', () => {
+    queueApi.countRest(videoId).then(
+      () => { window.location.href = '../processing/'; },
+      (err) => showError(err.message),
+    );
   });
 
   document.getElementById('btn-download').addEventListener('click', () => {
@@ -167,7 +177,9 @@ function renderResults(results) {
     .filter(Boolean).join(' · ');
 
   // Key metrics
-  metricCrossings.textContent = data.total_crossings || 0;
+  const { prediction } = results;
+  if (prediction) showPrediction(results);
+  metricCrossings.textContent = `${prediction ? 'About ' : ''}${data.total_crossings || 0}`;
   const roadCounts = data.road_counts || {};
   metricRoads.textContent = Object.keys(roadCounts).length;
 
@@ -188,11 +200,11 @@ function renderResults(results) {
       total: data.total_crossings || 0,
       by_type: data.vehicle_counts || {},
       by_category: data.category_counts,
-    }, 0, headings);
+    }, 0, headings, prediction);
     roadSections.appendChild(section);
   } else {
     roadEntries.forEach(([label, roadData], index) => {
-      const section = createRoadSection(label, roadData, index, headings);
+      const section = createRoadSection(label, roadData, index, headings, prediction);
       roadSections.appendChild(section);
     });
   }
@@ -213,6 +225,9 @@ function renderResults(results) {
     { label: 'FPS', value: (results.fps || 0).toFixed(1) },
     { label: 'Total Frames', value: (results.total_frames || 0).toLocaleString() },
     { label: 'Counting Method', value: results.counting_method || 'N/A' },
+    // Not in results from before v1.4.5.
+    ...('high_accuracy' in results
+      ? [{ label: 'Counted with', value: results.high_accuracy ? 'Higher accuracy' : 'Higher speed' }] : []),
     { label: 'Software version', value: results.app_version || 'N/A' },
   ];
 
@@ -226,6 +241,20 @@ function renderResults(results) {
     `;
     infoGrid.appendChild(div);
   }
+}
+
+function showPrediction(results) {
+  const { prediction } = results;
+  document.title = document.title.replace('Results', 'Predicted Results');
+  document.getElementById('results-title').textContent = 'Predicted Results';
+  document.getElementById('metric-crossings-label').textContent = 'Predicted Crossings';
+  document.getElementById('stat-frames-label').textContent = 'Frames Counted';
+  document.getElementById('prediction-note').hidden = false;
+  document.getElementById('prediction-basis').textContent =
+    `Only the first ${formatDuration(prediction.counted_seconds)} of this `
+    + `${formatDuration(results.duration_seconds)} video was counted. `
+    + 'The numbers for the whole video are estimated from that.';
+  document.getElementById('prediction-accuracy').textContent = prediction.accuracy_note;
 }
 
 // Rows for one road: Aakar's categories when the results carry them, the
@@ -246,7 +275,7 @@ function roadRows(roadData, headings) {
   }));
 }
 
-function createRoadSection(label, roadData, index, headings) {
+function createRoadSection(label, roadData, index, headings, prediction) {
   const section = document.createElement('div');
   section.className = 'road-section';
 
@@ -258,13 +287,22 @@ function createRoadSection(label, roadData, index, headings) {
 
   const total = roadData.total || 0;
   const rows = roadRows(roadData, headings);
+  // What was really counted goes beside what is predicted from it.
+  const countedRoad = prediction && prediction.counted.road_counts[label];
+  const countedRows = countedRoad ? roadRows(countedRoad, headings) : [];
+  const countedSoFar = Object.fromEntries(countedRows.map(row => [row.name, row.count]));
+  const show = (count) => {
+    if (count === null) return DASH;
+    if (!prediction || count >= prediction.a_few) return count;
+    return count === 0 ? 'none seen' : 'a few';
+  };
 
   section.innerHTML = `
     <div class="road-section__header">
       <div class="road-section__name" style="color: ${color}">${escapeHtml(label)}</div>
       <div>
-        <span class="road-section__total">${total}</span>
-        <span class="road-section__total-label">crossings</span>
+        <span class="road-section__total">${prediction ? 'About ' : ''}${total}</span>
+        <span class="road-section__total-label">${prediction ? 'predicted crossings' : 'crossings'}</span>
       </div>
     </div>
     <div class="road-section__body">
@@ -275,18 +313,20 @@ function createRoadSection(label, roadData, index, headings) {
         <thead>
           <tr>
             <th>Vehicle Category</th>
-            <th>Count</th>
+            ${prediction ? '<th>Counted so far</th><th>Predicted</th>' : '<th>Count</th>'}
           </tr>
         </thead>
         <tbody>
           ${rows.map(row => `
             <tr${row.count === null ? ' class="road-table__unsplit"' : ''}>
               <td>${escapeHtml(row.heading)}</td>
-              <td>${row.count === null ? DASH : row.count}</td>
+              ${prediction ? `<td>${countedSoFar[row.name] ?? DASH}</td>` : ''}
+              <td>${show(row.count)}</td>
             </tr>
           `).join('')}
         </tbody>
       </table>
+      ${prediction ? `<p class="road-section__few">a few = fewer than ${prediction.a_few}, too few to predict a number. They are included in the total. none seen = none so far; there may be some later in the video.</p>` : ''}
     </div>
   `;
 
@@ -296,14 +336,14 @@ function createRoadSection(label, roadData, index, headings) {
   requestAnimationFrame(() => {
     const canvas = document.getElementById(`chart-road-${index}`);
     if (canvas) {
-      renderRoadChart(canvas, counted, color);
+      renderRoadChart(canvas, counted, color, prediction ? show : null);
     }
   });
 
   return section;
 }
 
-function renderRoadChart(canvas, rows, baseColor) {
+function renderRoadChart(canvas, rows, baseColor, showPredicted) {
   const ctx = canvas.getContext('2d');
   const labels = rows.map(row => row.name);
   const values = rows.map(row => row.count);
@@ -319,7 +359,7 @@ function renderRoadChart(canvas, rows, baseColor) {
     data: {
       labels: labels,
       datasets: [{
-        label: 'Count',
+        label: showPredicted ? 'Predicted' : 'Count',
         data: values,
         backgroundColor: colors,
         borderRadius: 4,
@@ -332,6 +372,7 @@ function renderRoadChart(canvas, rows, baseColor) {
       plugins: {
         legend: { display: false },
         tooltip: {
+          ...(showPredicted && { callbacks: { label: (item) => `Predicted: ${showPredicted(item.raw)}` } }),
           backgroundColor: 'rgba(26, 26, 26, 0.9)',
           titleFont: { family: "'Inter', sans-serif", size: 13 },
           bodyFont: { family: "'Inter', sans-serif", size: 12 },

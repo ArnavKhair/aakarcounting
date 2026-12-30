@@ -1,7 +1,7 @@
 import { VehicleAIWS } from '/shared/js/ws.js';
 import {
-  queueApi, firstFrameUrl, withStatus, downloadLabel, plural, formatLength, timeLeft,
-  clockAfter, el, icons,
+  queueApi, firstFrameUrl, withStatus, downloadLabel, plural, formatLength, timeLeft, timeLeftRange,
+  clockAfter, optionNames, el, icons,
 } from '/shared/js/queue-api.js';
 import { chimeFor, onSoundChange } from '/shared/js/chime.js';
 import { makeSortable } from '/shared/js/sortable.js';
@@ -98,7 +98,9 @@ function row(item, { detail, before, after }) {
     el('img', { className: 'queue-row__thumb', src: firstFrameUrl(item.video_id), alt: '', draggable: 'false' }),
     el('div', { className: 'queue-row__body' }, [
       el('div', { className: 'queue-row__name', text: item.filename, title: item.filename }),
-      el('div', { className: 'queue-row__detail', text: detail }),
+      el('div', { className: 'queue-row__detail',
+        text: [detail, ...optionNames(item)].filter(Boolean).join(' · '),
+      }),
     ]),
     ...(after || []),
   ]);
@@ -130,7 +132,9 @@ function finishedRow(item) {
   const retry = () => act(() => queueApi.retry(item.video_id));
   if (item.status === 'done') {
     return row(item, {
-      detail: plural(item.total_crossings, 'vehicle'),
+      detail: item.predicted
+        ? `About ${plural(item.total_crossings, 'vehicle')} predicted, not a full count`
+        : plural(item.total_crossings, 'vehicle'),
       after: [
         el('a', { className: 'btn btn--secondary btn--sm', text: 'Results', href: `../results/?video_id=${item.video_id}` }),
         removeButton(item),
@@ -191,7 +195,7 @@ function showDoneBy() {
     if (!node.hidden) node.textContent = `${text} ${clockAfter(seconds)}`;
   };
   say($('done-by-text'), timeLeft(current), 'Done by about');
-  say($('queue-done-by'), waiting.length ? timeLeft([...current, ...waiting]) : null, 'All videos done by about');
+  say($('queue-done-by'), waiting.length ? (timeLeftRange([...current, ...waiting]) || [null, null])[1] : null, 'All videos done by about');
 }
 
 function idleMessage() {

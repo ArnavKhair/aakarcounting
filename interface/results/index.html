@@ -31,7 +31,7 @@
           <div class="sidebar__metrics">
             <div class="metric-card">
               <div class="metric-card__value" id="metric-crossings">0</div>
-              <div class="metric-card__label">Total Crossings</div>
+              <div class="metric-card__label" id="metric-crossings-label">Total Crossings</div>
             </div>
             <div class="metric-card">
               <div class="metric-card__value" id="metric-roads">0</div>
@@ -82,8 +82,15 @@
       <main class="workspace">
         <div class="results-scroll">
           <div class="results-container">
-            <h1 class="results-title">Final Results</h1>
+            <h1 class="results-title" id="results-title">Final Results</h1>
             <p class="results-subtitle" id="results-subtitle"></p>
+
+            <section class="prediction-note" id="prediction-note" aria-labelledby="prediction-title" hidden>
+              <h2 class="prediction-note__title" id="prediction-title">Prediction, not a full count</h2>
+              <p id="prediction-basis"></p>
+              <p id="prediction-accuracy"></p>
+              <button class="btn btn--primary btn--sm" id="btn-count-rest" hidden>Count the Rest of the Video</button>
+            </section>
 
             <div class="stats-section">
               <h2 class="section-title">Processing Stats</h2>
@@ -98,7 +105,7 @@
                 </div>
                 <div class="stat-card">
                   <div class="stat-card__value" id="stat-frames">-</div>
-                  <div class="stat-card__label">Total Frames</div>
+                  <div class="stat-card__label" id="stat-frames-label">Total Frames</div>
                 </div>
                 <div class="stat-card">
                   <div class="stat-card__value" id="stat-detections">-</div>

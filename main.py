@@ -75,7 +75,9 @@ def main():
 def _run_server(port):
     """Run the FastAPI server (blocking call)."""
     import uvicorn
-    from server import app
+    from server import app, remove_old_uploads
+
+    remove_old_uploads()
 
     config = uvicorn.Config(
         app,
@@ -88,16 +90,28 @@ def _run_server(port):
     server.run()
 
 
+def _say(text):
+    """Print, unless the terminal window is already gone."""
+    try:
+        print(text, flush=True)
+    except OSError:
+        pass
+
+
 def _wait_for_exit():
     """Keep the main thread alive, handling Ctrl+C gracefully."""
     shutdown_event = threading.Event()
 
     def signal_handler(sig, frame):
-        print("\nShutting down...")
         shutdown_event.set()
+        _say("\nShutting down...")
 
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
+    # Closing the terminal window. Without this the app would end on the spot
+    # and leave the uploaded videos on the disk. Windows has no such signal.
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal_handler)
 
     try:
         while not shutdown_event.is_set():
@@ -105,7 +119,7 @@ def _wait_for_exit():
     except KeyboardInterrupt:
         pass
 
-    print("Goodbye.")
+    _say("Goodbye.")
 
 
 if __name__ == "__main__":

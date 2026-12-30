@@ -12,6 +12,8 @@ from ultralytics import YOLO
 from core import config
 from core.base import BaseModel, Detection
 from core.paths import WEIGHTS_DIR, ensure_weights_dir
+from models import _helper, _openvino
+from models._boxes import drop_repeated_heavy
 from models._device import pick_device
 
 
@@ -30,7 +32,8 @@ class UltralyticsModel(BaseModel):
         self._native_classes = list(declared_classes or [])
         self._conf = conf
         self._one_box_per_vehicle = one_box_per_vehicle
-        self._device = device
+        self._device = device      # what PyTorch is told to use
+        self._runs_on = device     # what the detection really runs on
         self._input_size = input_size  # None: config decides
         self._model = None
 
@@ -44,7 +47,7 @@ class UltralyticsModel(BaseModel):
 
     @property
     def device(self) -> str:
-        return self._device or "cpu"
+        return self._runs_on or "cpu"
 
     @property
     def weights_path(self) -> str:
@@ -78,19 +81,34 @@ class UltralyticsModel(BaseModel):
             self._download()
 
         self._model = YOLO(self.weights_path)
-        self._device = self._device or pick_device()
+        self._runs_on = self._device = self._device or pick_device()
         # The checkpoint is the authority on class names -- the declared list
         # is only a placeholder for the UI.
         self._native_classes = list(self._model.names.values())
+        if self._device == "cpu" and _openvino.is_available():
+            try:
+                self._model, self._runs_on = _openvino.load(self.weights_path)
+            except Exception as error:  # slower, but it works
+                print(f"  OpenVINO cannot be used, staying with PyTorch: {error}")
+
+    def start_helper(self):
+        # Only where it was measured to help. An NVIDIA card may differ.
+        if self._device != "mps":
+            return None
+        return _helper.start({
+            "repo_id": self._repo_id, "filename": self._filename,
+            "model_name": self._model_name, "local_name": self._local_name,
+            "conf": self._conf, "one_box_per_vehicle": self._one_box_per_vehicle,
+            "device": self._device, "input_size": self._input_size,
+        }, self.make_detection)
 
     def detect(self, frame) -> list[Detection]:
         if self._model is None:
             raise RuntimeError(f"{self._model_name} not loaded. Call load() first.")
 
-        # Run at the frame's own resolution rather than the Ultralytics
-        # default of 640. On 720p input that default halves every object
-        # before the network sees it, which is what was losing distant
-        # two-wheelers.
+        # Not the Ultralytics default of 640. On 720p input that halves every
+        # object before the network sees it, which is what was losing distant
+        # two-wheelers. See config.INFERENCE_SIZE.
         results = self._model.predict(
             source=frame,
             conf=self._conf,
@@ -103,10 +121,10 @@ class UltralyticsModel(BaseModel):
 
         detections = []
         for result in results:
-            for box in result.boxes:
-                native_class = self._model.names[int(box.cls[0])]
-                x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
-                detections.append(
-                    self.make_detection((x1, y1, x2, y2), float(box.conf[0]), native_class)
-                )
-        return detections
+            # Fetched from the graphics chip in one go. Asking for each number of
+            # each box separately took longer than some of the detection itself.
+            for x1, y1, x2, y2, confidence, label in result.boxes.data.tolist():
+                detections.append(self.make_detection(
+                    (int(x1), int(y1), int(x2), int(y2)), confidence,
+                    self._model.names[int(label)]))
+        return drop_repeated_heavy(detections) if self._one_box_per_vehicle else detections

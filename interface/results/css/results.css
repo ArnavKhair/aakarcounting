@@ -139,6 +139,35 @@
   overflow-wrap: anywhere;
 }
 
+/* ── Prediction ───────────────────────────────────────────────────── */
+.prediction-note {
+  margin-bottom: var(--space-6);
+  padding: var(--space-4);
+  background: var(--color-warning-light);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-lg);
+  font-size: var(--font-size-sm);
+}
+
+.prediction-note__title {
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+}
+
+.prediction-note p {
+  margin-top: var(--space-2);
+}
+
+.prediction-note .btn {
+  margin-top: var(--space-3);
+}
+
+.road-section__few {
+  margin-top: var(--space-2);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
 /* ── Rows the model cannot separate yet ───────────────────────────── */
 .road-table tr.road-table__unsplit td {
   color: var(--color-text-muted);

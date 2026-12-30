@@ -13,6 +13,9 @@ A video goes through these states:
     failed      ended with an error; the queue carried on without it
     stopped     stopped by the user part way; it can carry on from there
 
+A video with a prediction is done as well, although only its first part was
+counted. count_rest() sends it back to the queue to count the remainder.
+
 This module knows nothing about HTTP or models. The server hands it a
 `process` function that does the counting and an `on_change` function that is
 told whenever the queue looks different.
@@ -21,6 +24,8 @@ import threading
 import time
 import traceback
 from typing import Callable, Optional
+
+from core import pace, prediction
 
 DRAFT = "draft"
 WAITING = "waiting"
@@ -69,7 +74,8 @@ class Run:
     user: a stop ends the run, a pause holds it where it is.
     """
 
-    def __init__(self, queue: "VideoQueue", item: "QueueItem", resume: bool):
+    def __init__(self, queue: "VideoQueue", item: "QueueItem", resume: bool,
+                 worked_before: float = 0.0):
         self._queue = queue
         self._item = item
         # Carry on from the checkpoint of an earlier, stopped run.
@@ -80,8 +86,7 @@ class Run:
         self.stop_event = threading.Event()
         self.pause_event = threading.Event()
         self.resume_event = threading.Event()
-        self._started_at = None
-        self._first_frame = 0
+        self.pace = pace.Pace(worked_before)
         self._paused_at = None
 
     # ── Called by the processor, from the worker thread ──
@@ -90,21 +95,15 @@ class Run:
         self._item.status_text = text
 
     def on_progress(self, frame_num: int, total_frames: int) -> dict:
-        now = time.time()
-        if self._started_at is None:
-            # A resumed run starts part way in. Measuring from the first frame
-            # of this run keeps the speed and the time left honest.
-            self._started_at = now
-            self._first_frame = frame_num
-        elapsed = now - self._started_at
-        fps = (frame_num - self._first_frame) / elapsed if elapsed > 0 else 0
+        self.pace.add(frame_num)
+        left = self.pace.seconds_for(max(total_frames - frame_num, 0))
         percent = frame_num / total_frames * 100 if total_frames > 0 else 0
         self._item.progress = {
             "frame": frame_num,
             "total": total_frames,
             "percent": round(min(percent, 100), 1),
-            "fps": round(fps, 1),
-            "eta_seconds": round(max(total_frames - frame_num, 0) / fps, 1) if fps > 0 else None,
+            "fps": round(self.pace.fps, 1),
+            "eta_seconds": None if left is None else round(left, 1),
         }
         return self._item.progress
 
@@ -117,8 +116,8 @@ class Run:
             self._queue.changed()
 
     def on_resumed(self, frame_num: int, total_frames: int):
-        if self._paused_at is not None and self._started_at is not None:
-            self._started_at += time.time() - self._paused_at
+        if self._paused_at is not None:
+            self.pace.paused_for(time.time() - self._paused_at)
         self._paused_at = None
         with self._queue.lock:
             if self.state in (PAUSING, PAUSED):
@@ -152,6 +151,15 @@ class QueueItem:
         self.meta = meta
         self.status = DRAFT
         self.annotations: list = []
+        # When the user started it, as time.time(). Videos started together share
+        # it, and running one again keeps it: their results belong together.
+        self.submitted_at: Optional[float] = None
+        # Count every frame, as v1.4.4 did (accurate/), instead of the faster way.
+        self.high_accuracy = False
+        # Count only the first part and predict the rest (core/prediction.py).
+        self.prediction = False
+        # What the finished run left is such a prediction, not a count.
+        self.predicted = False
         self.progress: Optional[dict] = None
         self.status_text = ""
         self.error: Optional[str] = None
@@ -162,6 +170,11 @@ class QueueItem:
         self.resumable = False
         # What the processor carries over from a stopped run to the resumed one.
         self.live_state: dict = {}
+
+    @property
+    def share_to_count(self) -> float:
+        """How much of the video a run counts: 1 is all of it."""
+        return prediction.share_to_count(self.meta.get("duration")) if self.prediction else 1.0
 
     def to_dict(self) -> dict:
         return {
@@ -176,12 +189,18 @@ class QueueItem:
             "error": self.error,
             "total_crossings": self.total_crossings,
             "has_report": self.has_report,
+            "high_accuracy": self.high_accuracy,
+            # Off for a video too short to predict: that one is simply counted.
+            "prediction": self.share_to_count < 1,
+            "predicted": self.predicted,
         }
 
 
 class VideoQueue:
     """
-    estimate:  fn(meta) -> seconds a video will take to process, or None.
+    estimate:  fn(meta, high_accuracy, ahead) -> how long a video will take to
+               process, with "seconds", "low" and "high", or None. ahead is the
+               work in front of it, in seconds.
     process:   fn(item, run) -> summary dict, or None if the run was stopped
                before the end of the video. Anything it raises marks the video
                as failed.
@@ -190,7 +209,7 @@ class VideoQueue:
     """
 
     def __init__(self, process: Callable, on_change: Callable = None,
-                 estimate: Callable = lambda meta: None):
+                 estimate: Callable = lambda meta, high_accuracy, ahead: None):
         self.lock = threading.RLock()
         self._process = process
         self._on_change = on_change
@@ -200,9 +219,16 @@ class VideoQueue:
         self._items: list[QueueItem] = []
         self._worker: Optional[threading.Thread] = None
         self._run: Optional[Run] = None
+        # How long the computer has been at work without a break, up to when.
+        self._worked = 0.0
+        self._worked_until = 0.0
         # The user stopped the whole queue. Waiting videos stay put until it
         # is started again.
         self._halted = False
+        # The switch on the first page. It is for the videos being set up: those
+        # already in the queue keep what they were started with.
+        self._high_accuracy = False
+        self._prediction = False  # the other switch, which works the same way
         # Goes up with every change, so a page can tell which of two
         # snapshots is the newer one.
         self._revision = 0
@@ -211,14 +237,46 @@ class VideoQueue:
 
     def snapshot(self) -> dict:
         with self.lock:
+            estimates = self._estimates()
             return {
                 "revision": self._revision,
                 "running": self._worker is not None,
                 "halted": self._halted,
+                "high_accuracy": self._high_accuracy,
+                "prediction": self._prediction,
                 "run_state": self._run.state if self._run else None,
-                "items": [{**item.to_dict(), "estimate_seconds": self._estimate(item.meta)}
-                          for item in self._items],
+                "items": [{**item.to_dict(), **estimates[item.video_id]} for item in self._items],
             }
+
+    def _estimates(self) -> dict:
+        """For each video, how long it will take: the best guess, and the range
+        that is in. Each comes after the work in front of it."""
+        estimates, ahead = {}, 0.0
+        in_turn = [item for status in (PROCESSING, WAITING, DRAFT) for item in self._with_status(status)]
+        for item in in_turn + [item for item in self._items if item not in in_turn]:
+            found = self._estimate(item.meta, item.high_accuracy, ahead) or {}
+            seconds, *spread = (None if found.get(key) is None else round(found[key] * item.share_to_count, 1)
+                                for key in ("seconds", "low", "high"))
+            estimates[item.video_id] = {
+                "estimate_seconds": seconds, "estimate_range": None if seconds is None else spread}
+            if item in in_turn and seconds is not None:
+                progress = item.progress or {}
+                left = progress.get("eta_seconds") if item.status == PROCESSING else None
+                ahead += seconds * (1 - progress.get("percent", 0) / 100) if left is None else left
+        return estimates
+
+    @property
+    def processing(self) -> bool:
+        with self.lock:
+            return bool(self._with_status(PROCESSING))
+
+    @property
+    def worked(self) -> float:
+        """How long the computer has been at work without a break long enough to
+        cool down, in seconds."""
+        with self.lock:
+            rested = time.time() - self._worked_until
+            return self._worked if rested < pace.HOT_AFTER else 0.0
 
     def changed(self):
         with self.lock:
@@ -239,7 +297,24 @@ class VideoQueue:
 
     def add(self, video_id: str, meta: dict):
         with self.lock:
-            self._items.append(QueueItem(video_id, meta))
+            item = QueueItem(video_id, meta)
+            item.high_accuracy = self._high_accuracy
+            item.prediction = self._prediction
+            self._items.append(item)
+            self.changed()
+
+    def set_high_accuracy(self, on: bool):
+        with self.lock:
+            self._high_accuracy = on
+            for item in self._with_status(DRAFT):
+                item.high_accuracy = on
+            self.changed()
+
+    def set_prediction(self, on: bool):
+        with self.lock:
+            self._prediction = on
+            for item in self._with_status(DRAFT):
+                item.prediction = on
             self.changed()
 
     def set_annotations(self, video_id: str, annotations: list):
@@ -261,7 +336,9 @@ class VideoQueue:
             if undrawn:
                 names = ", ".join(str(d.meta.get("filename")) for d in undrawn)
                 raise QueueError(f"Still to be drawn: {names}")
+            now = time.time()
             for item in drafts:
+                item.submitted_at = now
                 item.status = WAITING
                 self._move_to_end(item)
             self._halted = False
@@ -304,6 +381,25 @@ class VideoQueue:
                 raise QueueError("Only a stopped or failed video can be run again.")
             item.status = WAITING
             item.error = None
+            self._move_to_end(item)
+            self._ensure_worker()
+            self.changed()
+
+    def count_rest(self, video_id: str):
+        """Count the remainder of a video that has a prediction. It goes to the
+        end of the queue and carries on from where the prediction stopped."""
+        with self.lock:
+            item = self._find(video_id)
+            if item.status != DONE or not item.predicted:
+                raise QueueError("Only a video with a prediction can be counted further.")
+            if item.progress:
+                # It was measured against the part to count, and now against all.
+                percent = item.progress["percent"] * item.share_to_count
+                item.progress = {**item.progress, "percent": round(percent, 1), "eta_seconds": None}
+            item.prediction = item.predicted = False
+            item.total_crossings = None
+            item.has_report = False
+            item.status = WAITING
             self._move_to_end(item)
             self._ensure_worker()
             self.changed()
@@ -373,7 +469,8 @@ class VideoQueue:
                     self.changed()
                     return
                 item = waiting[0]
-                run = self._run = Run(self, item, resume=item.resumable)
+                run = self._run = Run(self, item, resume=item.resumable,
+                                      worked_before=self.worked)
                 item.status = PROCESSING
                 item.resumable = False
                 item.status_text = "Starting..."
@@ -390,6 +487,8 @@ class VideoQueue:
 
             with self.lock:
                 self._run = None
+                self._worked = run.pace.worked_before + run.pace.seconds
+                self._worked_until = time.time()
                 item.status_text = ""
                 if error is not None:
                     item.status = FAILED
@@ -402,6 +501,8 @@ class VideoQueue:
                         self._move_before_waiting(item)
                 else:
                     item.status = DONE
+                    item.predicted = bool(summary.get("prediction"))
+                    item.resumable = item.predicted
                     item.has_report = bool(summary.get("results_folder"))
                     item.total_crossings = sum(
                         (m or {}).get("total_crossings", 0)

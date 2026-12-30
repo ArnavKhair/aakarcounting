@@ -39,13 +39,6 @@ export class PenTool {
     this.state.setPolygon(newPoints);
   }
 
-  onKeyDown(e) {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
-      e.preventDefault();
-      this.state.removeLastVertex();
-    }
-  }
-
   render() {
     if (this._cursorPos && this.state.state === States.DRAWING_POLYGON) {
       const road = this.state.getActiveRoad();
